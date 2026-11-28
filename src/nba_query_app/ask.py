@@ -56,7 +56,8 @@ def format_answer(answer: Answer) -> str:
         + (f" ({answer.llm_attempts} tries)" if answer.llm_attempts > answer.llm_calls else "")
         + ", "
         f"{u.input_tokens:,} tokens in, {u.output_tokens:,} out, "
-        f"{u.thinking_tokens:,} thinking; {answer.seconds:.1f} s",
+        f"{u.thinking_tokens:,} thinking; {answer.seconds:.1f} s"
+        + ("" if answer.cost_usd is None else f"; ${answer.cost_usd:.4f} if paid"),
     ]
     return "\n".join(lines)
 

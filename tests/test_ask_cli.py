@@ -16,6 +16,7 @@ def test_answered() -> None:
         model="m",
         llm_calls=2,
         usage=Usage(5000, 100, 0),
+        cost_usd=0.0014,
         seconds=3.21,
     )
 
@@ -29,7 +30,7 @@ def test_answered() -> None:
         "Wilt Chamberlain | 100",
         "Nobody | NULL",
         "",
-        "m: 2 call(s), 5,000 tokens in, 100 out, 0 thinking; 3.2 s",
+        "m: 2 call(s), 5,000 tokens in, 100 out, 0 thinking; 3.2 s; $0.0014 if paid",
     ]
 
 

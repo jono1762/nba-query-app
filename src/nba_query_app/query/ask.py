@@ -21,6 +21,7 @@ backup model are the LlmClient's job (llm/resilient.py).
 """
 
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -31,6 +32,7 @@ from typing import Any, Literal, Protocol
 import psycopg
 
 from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
+from nba_query_app.llm.prices import cost_usd
 from nba_query_app.names import strip_accents
 from nba_query_app.query.prompt import (
     ANSWER_INSTRUCTIONS,
@@ -48,6 +50,7 @@ from nba_query_app.query.safety import UnsafeSqlError
 from nba_query_app.seasons import nba_today, season_for_date
 
 MAX_QUESTION_LENGTH = 500
+usage_log = logging.getLogger("nba_query_app.usage")
 # Seconds all of a question's AI calls may take together (with retries), so the
 # web version answers before API Gateway cuts the request off at 29 s.
 QUESTION_SECONDS = 25.0
@@ -75,6 +78,7 @@ class Answer:
     llm_calls: int = 0  # replies received
     llm_attempts: int = 0  # tries, counting overloaded or timed-out ones
     usage: Usage = NO_USAGE
+    cost_usd: float | None = 0.0  # if paid (llm/prices.py); None if a model isn't priced
     seconds: float = 0.0
 
 
@@ -114,7 +118,8 @@ class TwoStepAnswerer:
             return QUESTION_SECONDS - (time.perf_counter() - started)
 
         def finish(status: Status, text: str, **rest: Any) -> Answer:
-            return Answer(
+            costs = [cost_usd(c.model, c.usage) for c in calls]
+            answer = Answer(
                 question,
                 status,
                 text,
@@ -122,9 +127,12 @@ class TwoStepAnswerer:
                 llm_calls=len(calls),
                 llm_attempts=sum(c.attempts for c in calls),
                 usage=sum((c.usage for c in calls), NO_USAGE),
+                cost_usd=None if None in costs else sum(costs),
                 seconds=time.perf_counter() - started,
                 **rest,
             )
+            log_usage(answer, [c.model for c in calls])
+            return answer
 
         context = self._context()
         prompt = sql_request(question, context)
@@ -221,6 +229,28 @@ class TwoStepAnswerer:
         self._conn.rollback()  # leave no transaction open (run_query needs that)
         today = self._today()
         return QuestionContext(today, season_for_date(today), row[0] if row else None)
+
+
+def log_usage(answer: Answer, models: list[str]) -> None:
+    """One JSON line per question on the "nba_query_app.usage" logger: what it cost
+    in calls, tries, tokens, money (if paid) and time. On AWS it lands in the logs
+    (CloudWatch), so usage can be totalled per day."""
+    usage_log.info(
+        json.dumps(
+            {
+                "question": answer.question[:200],
+                "status": answer.status,
+                "models": models,
+                "llm_calls": answer.llm_calls,
+                "llm_attempts": answer.llm_attempts,
+                "input_tokens": answer.usage.input_tokens,
+                "output_tokens": answer.usage.output_tokens,
+                "thinking_tokens": answer.usage.thinking_tokens,
+                "cost_usd": None if answer.cost_usd is None else round(answer.cost_usd, 6),
+                "seconds": round(answer.seconds, 2),
+            }
+        )
+    )
 
 
 def _parse_sql_reply(text: str) -> tuple[bool, str, str] | None:

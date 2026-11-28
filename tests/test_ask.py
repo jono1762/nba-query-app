@@ -249,3 +249,20 @@ def test_an_apostrophe_in_a_name_search(reader: psycopg.Connection) -> None:
     answerer(llm, reader).ask("Shaq?")
 
     assert "no player's name contains 'Shaquille O'Neal'" in llm.calls[1]["prompt"]
+
+
+def test_each_question_logs_its_usage(
+    reader: psycopg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "answer")
+
+    with caplog.at_level("INFO", logger="nba_query_app.usage"):
+        answerer(llm, reader).ask("Who scored the most?")
+
+    [record] = caplog.records
+    logged = json.loads(record.getMessage())
+    assert logged["question"] == "Who scored the most?"
+    assert logged["status"] == "answered"
+    assert logged["models"] == ["fake-model", "fake-model"]
+    assert (logged["llm_calls"], logged["input_tokens"]) == (2, 200)
+    assert logged["cost_usd"] is None  # the fake model has no price
