@@ -122,7 +122,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 4. AI call 2 phrases the answer from the rows only (plus call 1's note, e.g. which player it assumed).
 - Failures (AI unreachable, a reply in the wrong shape, unsafe SQL, a database error or timeout) come back as status `failed`, not exceptions, so the calls and tokens used are still known. The rows are kept if only the second call failed. Retries are step 13.
 - `conn` must be a read-only user's connection with no open transaction; the CLI connects with autocommit. The instructions are read from the database once per `TwoStepAnswerer`.
-- Questions are whitespace-collapsed; empty ones or ones over 500 characters fail without an AI call.
+- Questions are whitespace-collapsed and stripped of accents ("Dončić" becomes "Doncic", matching the stored names); empty ones or ones over 500 characters fail without an AI call.
 - `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result).
 
 **The AI's instructions** (`query/prompt.py`).

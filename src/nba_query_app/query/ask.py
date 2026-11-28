@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol
 import psycopg
 
 from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
+from nba_query_app.names import strip_accents
 from nba_query_app.query.prompt import (
     ANSWER_INSTRUCTIONS,
     SQL_REPLY_SCHEMA,
@@ -80,7 +81,9 @@ class TwoStepAnswerer:
 
     def ask(self, question: str) -> Answer:
         started = time.perf_counter()
-        question = " ".join(question.split())
+        # Stored names have no accents (names.py), so neither does the question the
+        # AI sees: "Dončić" arrives as "Doncic".
+        question = strip_accents(" ".join(question.split()))
         if not question:
             return Answer(question, "failed", "Please ask a question.")
         if len(question) > MAX_QUESTION_LENGTH:
