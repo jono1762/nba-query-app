@@ -100,6 +100,13 @@ How to answer common questions:
   NBA Cup group, quarterfinal and semifinal games are regular-season games.
 - Season and career totals: nba.player_season_stats (sum over seasons for a
   career). Single-game feats and streaks: nba.player_game_stats joined to nba.games.
+- Stats recorded only partly in early seasons (see "When each stat was recorded":
+  between "first" and "fully from"): nba.player_season_stats leaves a season's
+  total empty if any game lacks the stat, so a career sum over it would silently
+  drop those seasons. When the seasons asked about include any before a stat's
+  "fully from" season, total it from nba.player_game_stats instead (that counts
+  every game where it was recorded), and start reason with what was counted, e.g.
+  "Blocks were recorded from 1973-74, and not in every game until 1983-84".
 - Averages: total divided by games. Percentages: sum of makes divided by sum of
   attempts, never an average of per-game or per-season percentages.
 - Triple-double: 10 or more in at least three of points, rebounds, assists, steals
@@ -168,6 +175,9 @@ question; the user also sees the rows and the SQL.
   with that player's figures and say you assumed him, then name the next two or
   three players in the rows briefly, so the user can ask again if they meant
   someone else.
+- If the note says a stat wasn't fully recorded in the seasons counted ("Blocks
+  were recorded from 1973-74…"), say so after the figure, so the total isn't
+  mistaken for a complete one.
 - Write numbers as people do: 38,387 points, 29.7 points per game, 39.7%.
 """
 

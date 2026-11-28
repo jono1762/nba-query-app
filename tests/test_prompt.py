@@ -7,6 +7,7 @@ import psycopg
 from conftest import NbaData
 
 from nba_query_app.query.prompt import (
+    ANSWER_INSTRUCTIONS,
     ANSWER_MAX_ROWS,
     EXAMPLES,
     QuestionContext,
@@ -142,3 +143,9 @@ def test_repair_request_shows_the_failed_query_and_why() -> None:
 def test_no_player_matched_names_the_searches() -> None:
     reason = no_player_matched(["Alan Iversen", "Dybanza"])
     assert "no player's name contains 'Alan Iversen', 'Dybanza'" in reason
+
+
+def test_partly_recorded_stats_are_totalled_from_the_games_with_a_caveat() -> None:
+    instructions = sql_instructions("SCHEMA")
+    assert "total it from nba.player_game_stats instead" in instructions
+    assert "wasn't fully recorded" in ANSWER_INSTRUCTIONS
