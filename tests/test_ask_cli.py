@@ -46,3 +46,9 @@ def test_long_results_are_cut_short() -> None:
     text = format_answer(Answer("q", "answered", "a", columns=["n"], rows=rows, truncated=True))
 
     assert "... 3 more rows not shown" in text
+
+
+def test_tries_are_shown_when_there_were_retries() -> None:
+    answer = Answer("q", "answered", "ok", model="backup", llm_calls=2, llm_attempts=4)
+
+    assert format_answer(answer).splitlines()[-1].startswith("backup: 2 call(s) (4 tries), ")

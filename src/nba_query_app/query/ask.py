@@ -13,7 +13,8 @@ used). `TwoStepAnswerer` is the base strategy (see docs/PLAN.md step 12):
 A different strategy (e.g. an agent that may run several queries) can replace it
 without touching the callers. Failures come back as an Answer with status
 "failed" rather than an exception, so the calls and tokens used are still known.
-Retrying a failed query is step 13.
+All of a question's AI calls share a QUESTION_SECONDS budget; retries and the
+backup model are the LlmClient's job (llm/resilient.py).
 """
 
 import json
@@ -41,6 +42,9 @@ from nba_query_app.query.safety import UnsafeSqlError
 from nba_query_app.seasons import nba_today, season_for_date
 
 MAX_QUESTION_LENGTH = 500
+# Seconds all of a question's AI calls may take together (with retries), so the
+# web version answers before API Gateway cuts the request off at 29 s.
+QUESTION_SECONDS = 25.0
 
 Status = Literal["answered", "refused", "failed"]
 
@@ -56,7 +60,8 @@ class Answer:
     rows: list[tuple[Any, ...]] = field(default_factory=list)
     truncated: bool = False  # the query had more rows than were fetched
     model: str | None = None
-    llm_calls: int = 0
+    llm_calls: int = 0  # replies received
+    llm_attempts: int = 0  # tries, counting overloaded or timed-out ones
     usage: Usage = NO_USAGE
     seconds: float = 0.0
 
@@ -93,6 +98,9 @@ class TwoStepAnswerer:
 
         calls: list[LlmReply] = []
 
+        def time_left() -> float:
+            return QUESTION_SECONDS - (time.perf_counter() - started)
+
         def finish(status: Status, text: str, **rest: Any) -> Answer:
             return Answer(
                 question,
@@ -100,6 +108,7 @@ class TwoStepAnswerer:
                 text,
                 model=calls[-1].model if calls else None,
                 llm_calls=len(calls),
+                llm_attempts=sum(c.attempts for c in calls),
                 usage=sum((c.usage for c in calls), NO_USAGE),
                 seconds=time.perf_counter() - started,
                 **rest,
@@ -111,6 +120,7 @@ class TwoStepAnswerer:
                     system=self._sql_instructions(),
                     prompt=sql_request(question, self._context()),
                     json_schema=SQL_REPLY_SCHEMA,
+                    timeout=time_left(),
                 )
             )
         except LlmError as error:
@@ -144,6 +154,7 @@ class TwoStepAnswerer:
                 self._llm.generate(
                     system=ANSWER_INSTRUCTIONS,
                     prompt=answer_request(question, sql, result, note=reason),
+                    timeout=time_left(),
                 )
             )
         except LlmError as error:

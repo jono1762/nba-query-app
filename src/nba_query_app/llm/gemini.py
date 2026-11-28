@@ -1,8 +1,10 @@
 """Google Gemini over its REST API (no SDK, to keep the deployed package small).
 
 The model is a setting (GEMINI_MODEL), defaulting to the cheapest one that did the
-job in testing (see spikes/FINDINGS.md). The API key is read from GEMINI_API_KEY and
-sent in a header, never in the URL, so it can't end up in logs or error messages.
+job in testing (see spikes/FINDINGS.md). `gemini_from_env` wraps it with retries
+and a backup model (GEMINI_FALLBACK_MODEL), see resilient.py. The API key is read
+from GEMINI_API_KEY and sent in a header, never in the URL, so it can't end up in
+logs or error messages.
 """
 
 import os
@@ -19,9 +21,12 @@ from nba_query_app.llm.client import (
     LlmUnavailableError,
     Usage,
 )
+from nba_query_app.llm.resilient import FallbackLlm
 
 API = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
+# Tried when the main model is overloaded; a separate free allowance.
+DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 # API Gateway cuts a request off at 29 s and a question takes two calls; the Lite
 # model usually replies in 2-8 s.
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -51,8 +56,14 @@ class GeminiClient:
         return cls(api_key, model=os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL)
 
     def generate(
-        self, *, system: str, prompt: str, json_schema: dict[str, Any] | None = None
+        self,
+        *,
+        system: str,
+        prompt: str,
+        json_schema: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> LlmReply:
+        timeout = self._timeout if timeout is None else min(self._timeout, timeout)
         config: dict[str, Any] = {"temperature": 0}
         if json_schema is not None:
             # "Structured output": the reply must be JSON following this schema.
@@ -69,12 +80,10 @@ class GeminiClient:
                 f"{API}/models/{self.model}:generateContent",
                 headers={"x-goog-api-key": self._api_key},
                 json=body,
-                timeout=self._timeout,
+                timeout=timeout,
             )
         except requests.Timeout as error:
-            raise LlmUnavailableError(
-                f"{self.model} didn't reply within {self._timeout} s"
-            ) from error
+            raise LlmUnavailableError(f"{self.model} didn't reply within {timeout:g} s") from error
         except requests.RequestException as error:
             raise LlmUnavailableError(f"Couldn't reach Gemini: {type(error).__name__}") from error
         seconds = time.perf_counter() - started
@@ -88,6 +97,17 @@ class GeminiClient:
                 raise LlmUnavailableError(message)
             raise LlmError(message)
         return LlmReply(_reply_text(data, self.model), self.model, _usage(data), seconds)
+
+
+def gemini_from_env() -> FallbackLlm:
+    """The main model (GEMINI_MODEL) with retries and the backup model
+    (GEMINI_FALLBACK_MODEL; "none" for no backup), from the environment."""
+    main = GeminiClient.from_env()
+    fallback = os.environ.get("GEMINI_FALLBACK_MODEL") or DEFAULT_FALLBACK_MODEL
+    clients = [main]
+    if fallback.lower() != "none" and fallback != main.model:
+        clients.append(GeminiClient(main._api_key, model=fallback))
+    return FallbackLlm(clients)
 
 
 def _json_or_empty(response: requests.Response) -> dict[str, Any]:

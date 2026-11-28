@@ -4,7 +4,12 @@ import pytest
 import requests
 
 from nba_query_app.llm.client import LlmError, LlmQuotaError, LlmUnavailableError, Usage
-from nba_query_app.llm.gemini import DEFAULT_MODEL, GeminiClient
+from nba_query_app.llm.gemini import (
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_MODEL,
+    GeminiClient,
+    gemini_from_env,
+)
 
 KEY = "test-key-not-real"
 
@@ -139,3 +144,21 @@ def test_from_env_reads_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_usage_adds_up() -> None:
     assert Usage(1, 2, 3) + Usage(10, 20, 30) == Usage(11, 22, 33)
+
+
+def test_timeout_is_capped_by_the_caller() -> None:
+    gemini, post = client(ok("hi"))
+
+    gemini.generate(system="s", prompt="p", timeout=3.5)
+
+    assert post.calls[0]["timeout"] == 3.5
+
+
+def test_from_env_adds_the_backup_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    assert [c.model for c in gemini_from_env()._clients] == [DEFAULT_MODEL, DEFAULT_FALLBACK_MODEL]
+
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "none")
+    assert [c.model for c in gemini_from_env()._clients] == [DEFAULT_MODEL]

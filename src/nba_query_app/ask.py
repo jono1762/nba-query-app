@@ -3,7 +3,8 @@
     uv run --env-file .env python -m nba_query_app.ask "Who scored the most points in 2025-26?"
 
 Needs READER_DATABASE_URL (a read-only login, see README) and GEMINI_API_KEY. Each
-question makes up to two calls to the AI, from the free allowance. Prints the answer,
+question makes up to two calls to the AI, from the free allowance, plus retries
+(and the backup model, GEMINI_FALLBACK_MODEL) when Gemini is overloaded. Prints the answer,
 then the SQL, the rows and the AI usage. The exit code is 0 if the question was
 answered or refused, 1 if something failed.
 """
@@ -14,7 +15,7 @@ import sys
 
 import psycopg
 
-from nba_query_app.llm.gemini import GeminiClient
+from nba_query_app.llm.gemini import gemini_from_env
 from nba_query_app.query.ask import Answer, TwoStepAnswerer
 
 ROWS_SHOWN = 20
@@ -30,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
         print("READER_DATABASE_URL is not set (run with --env-file .env)", file=sys.stderr)
         return 1
     with psycopg.connect(db_url, autocommit=True) as conn:
-        answer = TwoStepAnswerer(GeminiClient.from_env(), conn).ask(args.question)
+        answer = TwoStepAnswerer(gemini_from_env(), conn).ask(args.question)
     print(format_answer(answer))
     return 1 if answer.status == "failed" else 0
 
@@ -51,7 +52,9 @@ def format_answer(answer: Answer) -> str:
     u = answer.usage
     lines += [
         "",
-        f"{answer.model or 'no AI call'}: {answer.llm_calls} call(s), "
+        f"{answer.model or 'no AI call'}: {answer.llm_calls} call(s)"
+        + (f" ({answer.llm_attempts} tries)" if answer.llm_attempts > answer.llm_calls else "")
+        + ", "
         f"{u.input_tokens:,} tokens in, {u.output_tokens:,} out, "
         f"{u.thinking_tokens:,} thinking; {answer.seconds:.1f} s",
     ]

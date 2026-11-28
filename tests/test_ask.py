@@ -9,7 +9,7 @@ import pytest
 from conftest import NbaData
 
 from nba_query_app.llm.client import LlmQuotaError, LlmReply, Usage
-from nba_query_app.query.ask import MAX_QUESTION_LENGTH, TwoStepAnswerer
+from nba_query_app.query.ask import MAX_QUESTION_LENGTH, QUESTION_SECONDS, TwoStepAnswerer
 from nba_query_app.query.prompt import ANSWER_INSTRUCTIONS, SQL_REPLY_SCHEMA
 
 ConnectAs = Callable[[str], psycopg.Connection]
@@ -26,8 +26,17 @@ class FakeLlm:
         self.outcomes = list(outcomes)
         self.calls: list[dict] = []
 
-    def generate(self, *, system: str, prompt: str, json_schema: dict | None = None) -> LlmReply:
-        self.calls.append({"system": system, "prompt": prompt, "json_schema": json_schema})
+    def generate(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        json_schema: dict | None = None,
+        timeout: float | None = None,
+    ) -> LlmReply:
+        self.calls.append(
+            {"system": system, "prompt": prompt, "json_schema": json_schema, "timeout": timeout}
+        )
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -173,3 +182,12 @@ def test_empty_or_long_question_makes_no_calls(reader: psycopg.Connection, quest
 
     assert answer.status == "failed"
     assert llm.calls == []
+
+
+def test_calls_share_the_question_time_budget(reader: psycopg.Connection) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "answer")
+
+    answerer(llm, reader).ask("Who scored the most?")
+
+    first, second = (call["timeout"] for call in llm.calls)
+    assert QUESTION_SECONDS >= first >= second > 0
