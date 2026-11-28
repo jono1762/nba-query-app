@@ -78,7 +78,8 @@ How to answer common questions:
   "contains", using the words the question gives: p.full_name ILIKE '%Stirtz%',
   '%Luka Doncic%', even if they look misspelt. Change them only for a well-known
   nickname ("the Joker" is '%Nikola Jokic%'). Never add a first name or initials
-  the question didn't give. Never filter on a player_id number.
+  the question didn't give. Never filter on a player_id number. Never decide from
+  memory that a player doesn't exist: new players join every season, so search.
 - A name can match several players. Return every one, one row per player (GROUP BY
   player_id, full_name), so players are never added together, ordered by the figure
   asked for, highest first, at most 10 rows. Never cut the list to one player with
@@ -104,9 +105,10 @@ How to answer common questions:
   between "first" and "fully from"): nba.player_season_stats leaves a season's
   total empty if any game lacks the stat, so a career sum over it would silently
   drop those seasons. When the seasons asked about include any before a stat's
-  "fully from" season, total it from nba.player_game_stats instead (that counts
-  every game where it was recorded), and start reason with what was counted, e.g.
-  "Blocks were recorded from 1973-74, and not in every game until 1983-84".
+  "fully from" season, total it from nba.player_game_stats joined to nba.games
+  instead, keeping the season_type filter (that counts every game where it was
+  recorded), and start reason with what was counted, e.g. "Blocks were recorded
+  from 1973-74, and not in every game until 1983-84".
 - Averages: total divided by games. Percentages: sum of makes divided by sum of
   attempts, never an average of per-game or per-season percentages.
 - Triple-double: 10 or more in at least three of points, rebounds, assists, steals
@@ -150,6 +152,14 @@ FROM nba.player_season_stats
 WHERE full_name ILIKE '%James%' AND season_type = 'Regular Season'
 GROUP BY player_id, full_name
 ORDER BY points DESC LIMIT 10
+
+Question: How many career blocks did Kareem Abdul-Jabbar have?
+(reason: Blocks were recorded from 1973-74, and not in every game until 1983-84)
+SELECT p.full_name, sum(s.blk) AS blocks
+FROM nba.player_game_stats s JOIN nba.games g USING (game_id)
+  JOIN nba.players p USING (player_id)
+WHERE p.full_name ILIKE '%Kareem Abdul-Jabbar%' AND g.season_type = 'Regular Season'
+GROUP BY p.player_id, p.full_name
 
 Question: Highest career scoring average in the playoffs, at least 50 games?
 SELECT full_name, sum(games) AS games, sum(pts) AS points,

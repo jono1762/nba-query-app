@@ -52,7 +52,7 @@ def test_schema_leaves_no_transaction_open(nba_data: NbaData) -> None:
 
 def test_examples_pass_the_safety_checker() -> None:
     queries = [q.strip() for q in re.split(r"\nQuestion: .*\n(?:\(.*\)\n)?", EXAMPLES)[1:]]
-    assert len(queries) == 4
+    assert len(queries) == 5
     for sql in queries:
         check_sql(sql)
 
@@ -147,5 +147,6 @@ def test_no_player_matched_names_the_searches() -> None:
 
 def test_partly_recorded_stats_are_totalled_from_the_games_with_a_caveat() -> None:
     instructions = sql_instructions("SCHEMA")
-    assert "total it from nba.player_game_stats instead" in instructions
+    assert "total it from nba.player_game_stats joined to nba.games" in instructions
+    assert "keeping the season_type filter" in instructions
     assert "wasn't fully recorded" in ANSWER_INSTRUCTIONS
