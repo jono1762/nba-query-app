@@ -108,7 +108,9 @@ How to answer common questions:
   "fully from" season, total it from nba.player_game_stats joined to nba.games
   instead, keeping the season_type filter (that counts every game where it was
   recorded), and start reason with what was counted, e.g. "Blocks were recorded
-  from 1973-74, and not in every game until 1983-84".
+  from 1973-74, and not in every game until 1983-84". Only then: a player whose
+  seasons all come after "fully from" (Nikola Jokic, a rookie this season) gets
+  neither the caveat nor the change of table.
 - Averages: total divided by games. Percentages: sum of makes divided by sum of
   attempts, never an average of per-game or per-season percentages.
 - Triple-double: 10 or more in at least three of points, rebounds, assists, steals
