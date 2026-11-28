@@ -136,18 +136,20 @@ def test_reply_in_the_wrong_shape_fails(reader: psycopg.Connection, reply: str) 
 
 
 def test_unsafe_sql_is_refused_and_not_run(reader: psycopg.Connection) -> None:
-    llm = FakeLlm(sql_reply("DELETE FROM players"))
+    llm = FakeLlm(sql_reply("DELETE FROM players"), sql_reply("DROP TABLE players"))
 
     answer = answerer(llm, reader).ask("Delete everyone")
 
     assert answer.status == "failed"
     assert "safety check" in answer.text
-    assert answer.sql == "DELETE FROM players"
-    assert llm.calls[1:] == []
+    assert answer.sql == "DROP TABLE players"  # the one repair didn't help either
+    assert answer.llm_calls == 2
+    assert reader.execute("SELECT count(*) FROM nba.players").fetchone()[0] == 2
 
 
 def test_database_error_fails_and_the_connection_still_works(reader: psycopg.Connection) -> None:
-    llm = FakeLlm(sql_reply("SELECT no_such_column FROM players"), sql_reply(TOP_SCORER), "answer")
+    bad = sql_reply("SELECT no_such_column FROM players")
+    llm = FakeLlm(bad, bad, sql_reply(TOP_SCORER), "answer")
     ask = answerer(llm, reader)
 
     failed = ask.ask("q1?")
@@ -191,3 +193,59 @@ def test_calls_share_the_question_time_budget(reader: psycopg.Connection) -> Non
 
     first, second = (call["timeout"] for call in llm.calls)
     assert QUESTION_SECONDS >= first >= second > 0
+
+
+def test_a_failed_query_goes_back_to_the_ai_once(reader: psycopg.Connection) -> None:
+    bad = "SELECT no_such_column FROM players"
+    llm = FakeLlm(sql_reply(bad), sql_reply(TOP_SCORER), "Luka Doncic scored 73.")
+
+    answer = answerer(llm, reader).ask("Who scored the most?")
+
+    assert (answer.status, answer.sql, answer.llm_calls) == ("answered", TOP_SCORER, 3)
+    repair = llm.calls[1]["prompt"]
+    assert f"Your previous query for this question:\n{bad}" in repair
+    assert 'The query failed: column "no_such_column" does not exist' in repair
+    assert repair.endswith("Question: Who scored the most?")
+
+
+def name_query(name: str) -> str:
+    return (
+        "SELECT full_name, sum(pts) AS points FROM nba.player_season_stats "
+        f"WHERE full_name ILIKE '%{name}%' GROUP BY player_id, full_name"
+    )
+
+
+def test_a_name_matching_no_player_goes_back_to_the_ai(reader: psycopg.Connection) -> None:
+    llm = FakeLlm(sql_reply(name_query("Luka Donkic")), sql_reply(name_query("Luka Doncic")), "ok")
+
+    answer = answerer(llm, reader).ask("Points by Luka Donkic?")
+
+    assert answer.rows == [("Luka Doncic", 73)]
+    assert "no player's name contains 'Luka Donkic'" in llm.calls[1]["prompt"]
+
+
+def test_still_no_player_after_the_repair_is_answered_from_no_rows(
+    reader: psycopg.Connection,
+) -> None:
+    llm = FakeLlm(sql_reply(name_query("Dybanza")), sql_reply(name_query("Dybanza")), "No data.")
+
+    answer = answerer(llm, reader).ask("Points by Dybanza?")
+
+    assert (answer.status, answer.rows, answer.llm_calls) == ("answered", [], 3)
+
+
+def test_no_rows_for_a_player_who_exists_is_not_repaired(reader: psycopg.Connection) -> None:
+    query = name_query("Luka Doncic").replace("GROUP BY", "AND season = '1990-91' GROUP BY")
+    llm = FakeLlm(sql_reply(query), "He didn't play then.")
+
+    answer = answerer(llm, reader).ask("Luka Doncic points in 1990-91?")
+
+    assert (answer.status, answer.rows, answer.llm_calls) == ("answered", [], 2)
+
+
+def test_an_apostrophe_in_a_name_search(reader: psycopg.Connection) -> None:
+    llm = FakeLlm(sql_reply(name_query("Shaquille O''Neal")), sql_reply(TOP_SCORER), "ok")
+
+    answerer(llm, reader).ask("Shaq?")
+
+    assert "no player's name contains 'Shaquille O'Neal'" in llm.calls[1]["prompt"]

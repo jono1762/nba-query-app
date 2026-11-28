@@ -12,6 +12,8 @@ from nba_query_app.query.prompt import (
     QuestionContext,
     answer_request,
     describe_schema,
+    no_player_matched,
+    repair_request,
     sql_instructions,
     sql_request,
 )
@@ -119,3 +121,24 @@ def test_answer_request_passes_on_the_query_note() -> None:
 
     assert "Query note: Assuming LeBron James" in request
     assert "Query note" not in answer_request("q", "SELECT ...", result)
+
+
+def test_repair_request_shows_the_failed_query_and_why() -> None:
+    request = repair_request("Points by Alan Iversen?", CONTEXT, "SELECT 1", "It broke.")
+
+    assert request.splitlines() == [
+        "Today is 2026-11-23 (US Eastern time). The current season is 2026-27.",
+        "The newest game in the database was played on 2026-11-20.",
+        "",
+        "Your previous query for this question:",
+        "SELECT 1",
+        "",
+        "It broke. Write a corrected query, in the same reply format.",
+        "",
+        "Question: Points by Alan Iversen?",
+    ]
+
+
+def test_no_player_matched_names_the_searches() -> None:
+    reason = no_player_matched(["Alan Iversen", "Dybanza"])
+    assert "no player's name contains 'Alan Iversen', 'Dybanza'" in reason

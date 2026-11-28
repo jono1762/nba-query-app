@@ -238,6 +238,34 @@ def sql_request(question: str, context: QuestionContext) -> str:
     return "\n".join(lines)
 
 
+def repair_request(question: str, context: QuestionContext, sql: str, problem: str) -> str:
+    """Ask again after a query failed or its name search matched no player."""
+    request = sql_request(question, context)
+    head, _, asked = request.rpartition("\n\nQuestion: ")
+    return "\n".join(
+        [
+            head,
+            "",
+            "Your previous query for this question:",
+            sql,
+            "",
+            f"{problem} Write a corrected query, in the same reply format.",
+            "",
+            f"Question: {asked}",
+        ]
+    )
+
+
+def no_player_matched(names: list[str]) -> str:
+    """The reason given to the AI when a name search found no player."""
+    quoted = ", ".join(f"'{n}'" for n in names)
+    return (
+        f"It found no rows: no player's name contains {quoted}. If a name is misspelt or "
+        "a nickname, use the player's real name (\"Alan Iversen\" is '%Allen Iverson%'); "
+        "if you can't tell who is meant, keep it as it is."
+    )
+
+
 def answer_request(question: str, sql: str, result: QueryResult, note: str = "") -> str:
     """`note` is the SQL call's `reason`, which says when it assumed which player."""
     shown = result.rows[:ANSWER_MAX_ROWS]
