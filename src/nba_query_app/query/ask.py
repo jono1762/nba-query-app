@@ -11,7 +11,9 @@ used). `TwoStepAnswerer` is the base strategy (see docs/PLAN.md step 12):
    a database error, a timeout), or a name it searched for matches no player
    (likely a misspelling: "Alan Iversen"), it goes back to the AI once with the
    reason, and the corrected query is run instead.
-4. AI call 2 phrases the answer from the result rows only.
+4. AI call 2 phrases the answer from the result rows only. The code checks that
+   every figure in it comes from what it was shown (grounding.py); if not, it gets
+   one retry, then the user gets a plain message and the rows instead.
 
 A different strategy (e.g. an agent that may run several queries) can replace it
 without touching the callers. Failures come back as an Answer with status
@@ -34,6 +36,7 @@ import psycopg
 from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
 from nba_query_app.llm.prices import cost_usd
 from nba_query_app.names import strip_accents
+from nba_query_app.query.grounding import unsupported_figures
 from nba_query_app.query.prompt import (
     ANSWER_INSTRUCTIONS,
     SQL_REPLY_SCHEMA,
@@ -57,6 +60,10 @@ QUESTION_SECONDS = 25.0
 # A query that fails, or whose name search matches no player, goes back to the AI
 # with the reason this many times, if at least MIN_REPAIR_SECONDS are left.
 MAX_REPAIRS = 1
+# Shown instead of an answer that keeps using figures not in the rows.
+UNGROUNDED_ANSWER = (
+    "The AI couldn't word an answer that sticks to the results, so here they are as they came back."
+)
 MIN_REPAIR_SECONDS = 6.0
 # A name search the AI writes: full_name ILIKE '%Luka Doncic%' ('' is a quote).
 NAME_SEARCH = re.compile(r"full_name\s+I?LIKE\s+'%((?:[^'%]|'')+)%'", re.IGNORECASE)
@@ -179,17 +186,30 @@ class TwoStepAnswerer:
             "rows": result.rows,
             "truncated": result.truncated,
         }
-        try:
-            calls.append(
-                self._llm.generate(
-                    system=ANSWER_INSTRUCTIONS,
-                    prompt=answer_request(question, sql, result, note=reason),
-                    timeout=time_left(),
+        # The answer may only use figures from what it was shown (grounding.py): the
+        # question, SQL, note and rows. One retry if it doesn't, then a plain message.
+        prompt = answer_request(question, sql, result, note=reason)
+        for attempt in range(2):
+            try:
+                calls.append(
+                    self._llm.generate(
+                        system=ANSWER_INSTRUCTIONS, prompt=prompt, timeout=time_left()
+                    )
                 )
-            )
-        except LlmError as error:
-            return finish("failed", f"The AI couldn't phrase the answer: {error}", **found)
-        return finish("answered", calls[-1].text.strip(), **found)
+            except LlmError as error:
+                return finish("failed", f"The AI couldn't phrase the answer: {error}", **found)
+            text = calls[-1].text.strip()
+            invented = unsupported_figures(text, [prompt])
+            if not invented:
+                return finish("answered", text, **found)
+            if attempt == 0 and time_left() >= MIN_REPAIR_SECONDS:
+                prompt = (
+                    f"{prompt}\n\nYour previous answer used figures that aren't in the result "
+                    f"rows: {', '.join(invented)}. Answer again, using only the rows."
+                )
+            else:
+                break
+        return finish("answered", UNGROUNDED_ANSWER, **found)
 
     def _run(self, sql: str) -> tuple[str | None, QueryResult | None]:
         """(None, result), or (what went wrong, None): words fit to show the AI."""

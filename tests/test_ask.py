@@ -9,7 +9,12 @@ import pytest
 from conftest import NbaData
 
 from nba_query_app.llm.client import LlmQuotaError, LlmReply, Usage
-from nba_query_app.query.ask import MAX_QUESTION_LENGTH, QUESTION_SECONDS, TwoStepAnswerer
+from nba_query_app.query.ask import (
+    MAX_QUESTION_LENGTH,
+    QUESTION_SECONDS,
+    UNGROUNDED_ANSWER,
+    TwoStepAnswerer,
+)
 from nba_query_app.query.prompt import ANSWER_INSTRUCTIONS, SQL_REPLY_SCHEMA
 
 ConnectAs = Callable[[str], psycopg.Connection]
@@ -266,3 +271,21 @@ def test_each_question_logs_its_usage(
     assert logged["models"] == ["fake-model", "fake-model"]
     assert (logged["llm_calls"], logged["input_tokens"]) == (2, 200)
     assert logged["cost_usd"] is None  # the fake model has no price
+
+
+def test_an_answer_with_a_figure_not_in_the_rows_is_retried(reader: psycopg.Connection) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "Luka Doncic scored 81 points.", "He scored 73.")
+
+    answer = answerer(llm, reader).ask("Who scored the most?")
+
+    assert (answer.text, answer.llm_calls) == ("He scored 73.", 3)
+    assert "figures that aren't in the result rows: 81" in llm.calls[2]["prompt"]
+
+
+def test_an_answer_that_keeps_inventing_figures_is_replaced(reader: psycopg.Connection) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "He scored 81.", "He scored 100.")
+
+    answer = answerer(llm, reader).ask("Who scored the most?")
+
+    assert (answer.status, answer.text) == ("answered", UNGROUNDED_ANSWER)
+    assert answer.rows == [("Luka Doncic", 73)]
