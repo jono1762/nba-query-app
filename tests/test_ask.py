@@ -81,7 +81,9 @@ def test_first_call_asks_for_sql_with_the_date_season_and_no_accents(
     first = llm.calls[0]
     assert first["json_schema"] == SQL_REPLY_SCHEMA
     assert "TABLE nba.player_game_stats" in first["system"]
-    assert "Today is 2026-11-23. The current season is 2026-27." in first["prompt"]
+    assert (
+        "Today is 2026-11-23 (US Eastern time). The current season is 2026-27." in first["prompt"]
+    )
     assert "newest game in the database was played on 2026-01-26" in first["prompt"]
     assert first["prompt"].endswith("Question: How many points did Luka Doncic score?")
 

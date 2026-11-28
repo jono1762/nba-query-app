@@ -38,7 +38,7 @@ from nba_query_app.query.prompt import (
 )
 from nba_query_app.query.run import QueryTimeoutError, run_query
 from nba_query_app.query.safety import UnsafeSqlError
-from nba_query_app.seasons import season_for_date
+from nba_query_app.seasons import nba_today, season_for_date
 
 MAX_QUESTION_LENGTH = 500
 
@@ -72,7 +72,7 @@ class TwoStepAnswerer:
         self,
         llm: LlmClient,
         conn: psycopg.Connection,
-        today: Callable[[], date] = date.today,
+        today: Callable[[], date] = nba_today,
     ) -> None:
         self._llm = llm
         self._conn = conn

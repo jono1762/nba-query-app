@@ -34,7 +34,12 @@ from nba_query_app.ingest.load import LoadResult, load_batch, load_cup_rounds
 from nba_query_app.ingest.normalize import CLEANUP_RULES, normalize_league_game_log
 from nba_query_app.ingest.player_details import refresh_player_details
 from nba_query_app.quality import report, run_checks
-from nba_query_app.seasons import season_for_date, season_start_year, seasons_between
+from nba_query_app.seasons import (
+    nba_today,
+    season_for_date,
+    season_start_year,
+    seasons_between,
+)
 
 FIRST_SEASON = "1946-47"  # the first BAA season; the BAA became the NBA in 1949
 PLAY_IN_FIRST_SEASON = "2019-20"
@@ -136,7 +141,7 @@ def parse_args(argv: Sequence[str] | None, today: date) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_args(argv, date.today())
+    args = parse_args(argv, nba_today())
     season_types = SEASON_TYPE_CHOICES[args.season_type]
     print(f"Loading {len(args.seasons)} season(s) x {len(season_types)} type(s)...")
 
@@ -147,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         version, latest = conn.execute(
             "SELECT data_version, latest_game_date FROM nba.meta"
         ).fetchone()
-        quality = run_checks(conn, season_for_date(date.today()))
+        quality = run_checks(conn, season_for_date(nba_today()))
 
     total_rows = sum(r.rows_fetched for r in results)
     total_changed = sum(r.loaded.stats for r in results)

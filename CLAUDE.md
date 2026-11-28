@@ -116,7 +116,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 - A timeout raises `QueryTimeoutError`; other database errors (e.g. a misspelt column) come through as psycopg errors.
 
 **Answering a question** (`query/ask.py`). `Answerer.ask(question) -> Answer` is the interface the rest of the app uses; `Answer` holds the status (`answered`, `refused` or `failed`), the text (the answer, the refusal reason, or what went wrong), the SQL, columns, rows, `truncated`, the model, the number of AI calls, summed `Usage` and seconds. `TwoStepAnswerer(llm, conn)` is the base strategy:
-1. build the instructions (`prompt.py`) with today's date, the season and the newest game;
+1. build the instructions (`prompt.py`) with today's date (US Eastern), the season and the newest game;
 2. AI call 1 returns `{answerable, reason, sql}`; not answerable means status `refused`;
 3. `run_query` safety-checks and runs the SQL read-only;
 4. AI call 2 phrases the answer from the rows only (plus call 1's note, e.g. which player it assumed).
@@ -151,14 +151,14 @@ Consequences of this setup:
 - The `test_db_url` and `db` fixtures in `tests/conftest.py` create a fresh, uniquely named database per test and drop it afterwards.
 - `connect_as("nba_reader" | "nba_ingest")` creates a temporary login user in that role, to test real permissions.
 - Normalizer and loader tests use `tests/fixtures/leaguegamelog_2026-27_two_games.json` (two real games).
-- The season date logic is `seasons.season_for_date`. The season flips in October, and July-September counts as the season just ended.
+- The season date logic is `seasons.season_for_date`. The season flips in October, and July-September counts as the season just ended. Dates follow the NBA's calendar, US Eastern time: game dates are as NBA.com lists them (the day played in the US), and `seasons.nba_today()` is today in New York whatever the machine's clock says (Perth at home, UTC on AWS). Use it, not `date.today()`. The `tzdata` package supplies the time-zone data, since AWS may not have it.
 
 ## Constraints to keep in mind
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
 - **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy eval runs only when triggered by hand.
-- **The LLM doesn't know today's date.** Always pass the current date, the current season and `nba.meta.latest_game_date` into the prompt.
+- **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.
 
 ## Working agreement with the user

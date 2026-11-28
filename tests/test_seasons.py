@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from nba_query_app.seasons import season_for_date, seasons_between
+from nba_query_app.seasons import nba_date, season_for_date, seasons_between
 
 
 @pytest.mark.parametrize(
@@ -36,3 +37,12 @@ def test_seasons_between() -> None:
 def test_seasons_between_rejects_bad_input(first: str, last: str) -> None:
     with pytest.raises(ValueError):
         seasons_between(first, last)
+
+
+def test_nba_date_is_us_eastern() -> None:
+    perth = ZoneInfo("Australia/Perth")
+    # Saturday 10 am in Perth is Friday 9 pm in New York.
+    assert nba_date(datetime(2026, 11, 28, 10, 0, tzinfo=perth)) == date(2026, 11, 27)
+    # 3 am UTC is still the previous evening in New York.
+    assert nba_date(datetime(2026, 11, 28, 3, 0, tzinfo=UTC)) == date(2026, 11, 27)
+    assert nba_date(datetime(2026, 11, 28, 6, 0, tzinfo=UTC)) == date(2026, 11, 28)

@@ -62,7 +62,7 @@ def test_request_has_the_date_season_and_latest_game() -> None:
     request = sql_request("How many points did Eddie Johnson score?", CONTEXT)
 
     assert request.splitlines() == [
-        "Today is 2026-11-23. The current season is 2026-27.",
+        "Today is 2026-11-23 (US Eastern time). The current season is 2026-27.",
         "The newest game in the database was played on 2026-11-20.",
         "",
         "Question: How many points did Eddie Johnson score?",

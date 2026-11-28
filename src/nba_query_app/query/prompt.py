@@ -89,6 +89,8 @@ How to answer common questions:
   the question most likely means: a player active in the season asked about
   ("Boozer this season" is Cameron Boozer), otherwise the best known ("James" is
   LeBron James). Never set answerable to false just because a name is ambiguous.
+- Dates are US dates: a game's date is the day it was played in the US, and "today",
+  "yesterday" and "last night" follow US Eastern time (the date given above).
 - Season labels look like '2015-16'. "The 2016 Finals" or "the 2016 playoffs" is
   season '2015-16'; "the 2023-24 season" is '2023-24'; "this season" is the current
   season; "last season" is the one before it.
@@ -226,7 +228,8 @@ def sql_instructions(schema: str) -> str:
 
 def sql_request(question: str, context: QuestionContext) -> str:
     lines = [
-        f"Today is {context.today.isoformat()}. The current season is {context.current_season}.",
+        f"Today is {context.today.isoformat()} (US Eastern time). "
+        f"The current season is {context.current_season}.",
         f"The newest game in the database was played on "
         f"{context.latest_game_date.isoformat() if context.latest_game_date else 'unknown'}.",
         "",

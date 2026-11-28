@@ -1,10 +1,29 @@
-"""Helpers for working out NBA seasons from dates."""
+"""Helpers for working out NBA seasons from dates.
 
-from datetime import date
+Dates follow the NBA's calendar, US Eastern time: a game's date is the day it was
+played in the US (as NBA.com and every stats site list it), and `nba_today` is
+today in New York, whatever the clock of the machine running the code says
+(Perth on the home machine, UTC on AWS).
+"""
+
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
+
+NBA_TIME_ZONE = ZoneInfo("America/New_York")  # tzdata package: AWS may lack the system copy
 
 # The regular season starts in October, so October-December belong to the
 # season that starts that year, and January-September to the one before.
 SEASON_START_MONTH = 10
+
+
+def nba_date(moment: datetime) -> date:
+    """The NBA's date (US Eastern) at a moment: 10 am Saturday in Perth is Friday."""
+    return moment.astimezone(NBA_TIME_ZONE).date()
+
+
+def nba_today() -> date:
+    """Today's date in US Eastern time, the NBA's calendar."""
+    return nba_date(datetime.now(UTC))
 
 
 def season_for_date(day: date) -> str:
