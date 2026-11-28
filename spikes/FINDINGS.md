@@ -568,3 +568,32 @@ were rerun; one never got a reply. Results: `spikes/output/gemini_names_20261124
   parse it. The instructions now say to double an apostrophe ('O''Neal').
   A quirk to watch: the `reason` sometimes names a guessed first name ("Assuming
   Walter Stirtz") while the rows show the real player; the answer corrected it.
+
+## Retries, repairs and checks through the real app (2026-11-28)
+
+Script: `spikes/output/step13_check.py` (not committed; results in
+`spikes/output/step13_check_20261128.json`). The 42 name questions, 4 early-stat
+questions and the 14 hard questions, once each, through the app with the step 13
+changes: retries and the backup model, query repair, the answer check.
+
+- **Every question got an answer.** 9 of 60 needed a second try, and the backup
+  model (`gemini-3.5-flash-lite`) answered each of those. Median 6 s, slowest
+  14.6 s. About 6,000 input tokens and $0.002 a question at paid rates ($0.12 for
+  the 60).
+- **Names: 39 of 41 right.** "Alan Iversen" was fixed by the no-player-matched
+  repair (3 calls). Misses: the backup model refused "Wagler" from memory ("no
+  player named Wagler"), now ruled out in the instructions; the misspelt unknown
+  "Dybanza" was refused after the repair, which is a fair answer.
+- **Hard questions: 13 of 14** (Fisher vs Duncan playoff wins was wrong logic, a
+  multi-step question for the accuracy test).
+- **Early stats.** Totalling partly recorded stats from the game rows fixed Kareem's
+  career blocks (3,037, not the season view's 1,027), but at first the AI left out
+  the regular-season filter on that table (3,481, playoffs included), and in one
+  answer wrote Magic Johnson's official career steals, 1,724, when the rows said
+  1,945. A worked example with the filter, and a code check of the answer's figures,
+  fixed both: rechecked, Magic 1,597 and Kareem 3,037, each with the caveat. The
+  caveat still appears for players whose seasons all come after full recording
+  (Aday Mara, Nikola Jokic), despite a rule against it.
+- The answer check flagged none of the 57 real answers wrongly once the first call's
+  note (the caveat's years) is included, as it is in the app.
+

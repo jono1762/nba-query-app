@@ -33,8 +33,8 @@ Decisions:
 | 10 | Player details (position, height, birth date, draft), then `docs/SCHEMA.md` | Done, see `docs/SCHEMA.md` and `spikes/FINDINGS.md` |
 | 11 | SQL safety checker | Done |
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
-| 13 | Retries, refusals, cost logging | Next |
-| 14 | Accuracy test | |
+| 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
+| 14 | Accuracy test | Next |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | |
 | 16 | Webpage | |
 | 17 | Neon setup and first AWS deploy | |
@@ -177,11 +177,13 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - **Not now: an "agent" loop**, where the AI gets a `run_sql` tool and can query several times before answering. It handles multi-step questions better, but multiplies AI calls on a free tier that's already the tightest limit. Revisit only if the accuracy test shows the base case failing on multi-step questions; the interface above makes it a drop-in change (capped at about 4 tool calls and 20 seconds, since API Gateway cuts requests off at 29 seconds).
 
 **13. Retries, refusals, cost logging.** Retry on errors, refuse when needed, log token usage and cost.
-- Gemini often answers "high demand" (503) or doesn't reply in time, on every model (about 1 call in 10 in testing), so retry with a short wait and fall back to a second free model (`gemini-3.5-flash-lite`).
-- Refuse questions about stats before they were recorded ("blocks weren't tracked in 1962"), and add a caveat to totals that span the gap ("blocks counted from 1973-74").
-- Player names: a name search that finds nothing goes back to the AI once ("no player matched 'Iversen'; if it's misspelt, use the real name"), so misspellings are corrected only after the name as typed has been shown to match nobody. One extra call, only on a miss.
-- Strip accents from the question in our code before it goes to the AI (`strip_accents`), so "Dončić" always arrives as "Doncic", matching the stored names, instead of relying on the AI to remember that names have no accents.
-- "Today" in the prompt uses US Eastern time, the NBA's calendar, not the clock of whatever runs the app (Perth on the laptop, UTC on AWS), and the instructions say game dates are US dates. Stored game dates stay as NBA.com gives them (the day the game was played in the US), since every stats site uses those. Check that AWS Lambda has the time-zone data (`zoneinfo`; add the `tzdata` package if not).
+- Decided: retries and a backup model (`llm/resilient.py`): the main model, then `gemini-3.5-flash-lite` (its own free allowance), twice round with a 1-second pause, all within 25 seconds per question so the web version answers before API Gateway's 29-second cutoff. Overloads are usually per model, so the backup often replies when the main one doesn't. In the step 13 check every one of 60 questions got an answer; 9 needed the backup.
+- Decided: a query that fails (refused, a database error, a timeout), or whose name search matches no player at all, goes back to the AI once with the reason. Misspellings ("Alan Iversen") are corrected that way, only after the name as typed has been shown to match nobody; a name that exists but found no rows (a retired player "this season") isn't "corrected".
+- Decided: the answer's figures are checked in code (`query/grounding.py`): each must come from what the answer step was shown. The model had written Magic Johnson's official career steals (1,724) when the rows said 1,945. One retry, then a plain message with the rows. A rule in the instructions alone didn't hold.
+- Questions about stats before they were first recorded are refused ("blocks weren't tracked in 1962-63"). For a stat only partly recorded in the seasons asked about, the total comes from the game rows (the season-totals view leaves out any season with a gap: Kareem's career blocks came out as 1,027 instead of 3,037) and the answer says what was counted. Known issue: the AI also adds that caveat for players whose seasons are all after full recording (rookies, Nikola Jokic); deciding it in code is a candidate for after the accuracy test.
+- Accents are stripped from the question in our code, so "Dončić" always arrives as "Doncic".
+- "Today" in the prompt is US Eastern time (`seasons.nba_today()`), the NBA's calendar, wherever the app runs; game dates stay as NBA.com gives them, and the instructions say they're US dates. The `tzdata` package supplies the time-zone data for AWS.
+- Every question logs one line with models, calls, tries, tokens, time and what it would cost with billing on (about $0.002 a question at paid rates; $0 on the free tier).
 
 **14. Accuracy test.**
 - About 30 questions with known correct answers, plus about 6 the app *should refuse* (including stats asked about before they were recorded).

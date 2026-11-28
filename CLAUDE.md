@@ -18,8 +18,9 @@ Built so far:
 - SQL safety checker, and a runner that runs checked SQL as the read-only user
 - Gemini client, AI instructions, and the two-call flow that answers a question, with a command-line version
 
+- retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
+
 Not built yet:
-- retries, refusals and cost logging (step 13)
 - accuracy eval
 - API and frontend
 - AWS deploy
