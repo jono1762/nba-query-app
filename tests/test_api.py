@@ -394,6 +394,10 @@ def test_info(make_client: MakeClient) -> None:
         ("18 years 11 mons 25 days", "18 years 11 mons 25 days"),
         (None, None),
         (True, True),
+        (float("nan"), None),
+        (float("-inf"), None),
+        (Decimal("NaN"), None),
+        (Decimal("Infinity"), None),
     ],
 )
 def test_json_value(value: object, expected: object) -> None:
@@ -421,3 +425,15 @@ def test_webpage_inserts_text_never_html() -> None:
 
     for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
         assert risky not in script
+
+
+def test_a_nan_in_the_rows_is_sent_and_saved_as_null(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply("SELECT 'NaN'::float8 AS x"), "There's no number for that.")
+    client = make_client(llm)
+
+    response = ask(client, "Not a number?")
+    again = ask(client, "Not a number?")
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [[None]]
+    assert again.json()["cached"] is True

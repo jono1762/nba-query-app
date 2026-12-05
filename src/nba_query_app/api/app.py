@@ -32,6 +32,7 @@ lambda_handler.py runs this app on AWS Lambda.
 
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -371,7 +372,11 @@ def _limited(text: str, retry_after: int) -> dict[str, Any]:
 
 
 def _json_value(value: Any) -> Any:
-    """A database value as JSON: numerics as numbers, dates as 'YYYY-MM-DD'."""
+    """A database value as JSON: numerics as numbers, dates as 'YYYY-MM-DD'. NaN and
+    infinity (possible in AI-written SQL, e.g. 'NaN'::float) become null, since JSON
+    has no way to write them (and the reply, or saving it, would fail)."""
+    if isinstance(value, float | Decimal) and not math.isfinite(value):
+        return None
     if value is None or isinstance(value, bool | int | float | str):
         return value
     if isinstance(value, Decimal):
