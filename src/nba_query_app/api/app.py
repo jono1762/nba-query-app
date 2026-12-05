@@ -21,6 +21,8 @@ as, and the API's own (API_DATABASE_URL, role nba_api) for limits and saved answ
 so the AI's queries never run as a user that can write anything. Both connections
 are kept between requests (on AWS Lambda, between invocations of a warm instance)
 and reopened if the database dropped them (Neon closes them when it goes to sleep).
+If one can't be opened, the settings are read again (on AWS, from SSM) and it's
+tried once more, so a password changed by db.app_logins is picked up.
 Requests are handled one at a time per process, since a connection can't be shared
 by two at once; on Lambda each instance takes one request at a time anyway.
 
@@ -179,17 +181,32 @@ class _State:
         return self._config
 
     def api(self) -> psycopg.Connection:
-        self.config()
-        return self._api.get()[0]
+        return self._connect(lambda: self._api)[0]
 
     def answerer(self) -> Answerer:
-        config = self.config()
-        conn, reopened = self._reader.get()
+        conn, reopened = self._connect(lambda: self._reader)
         if reopened or self._answerer is None:
             # The answerer keeps its instructions, read from the database, between
             # questions; a new connection gets a new answerer.
+            config = self.config()
             self._answerer = TwoStepAnswerer(config.llm, conn, today=config.today)
         return self._answerer
+
+    def _connect(
+        self, which: Callable[[], "_Connection | None"]
+    ) -> tuple[psycopg.Connection, bool]:
+        """`which()`'s connection. If it can't be opened, the settings are read again
+        and it's tried once more: the login's password may have been changed
+        (db.app_logins saves the new one to SSM, which config_from_aws reads)."""
+        self.config()
+        try:
+            return which().get()
+        except psycopg.OperationalError:
+            api_log.warning("couldn't connect to the database; reading the settings again")
+            self.reset()
+            self._config = None
+            self.config()
+            return which().get()
 
     def reset(self) -> None:
         """Drop both connections, after an unexpected error, so the next request starts clean."""
@@ -235,8 +252,8 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
 
         with state.lock:
             try:
+                api = state.api()  # first: opening it may read the settings again
                 config = state.config()
-                api = state.api()
                 visitor = count_visitor(
                     api,
                     visitor_id(_visitor_ip(request, config), config.visitor_hash_key),
@@ -277,7 +294,9 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
                 answer = state.answerer().ask(body.question, budget_from=started)
                 response = answer_response(answer)
                 if answer.status != "failed" and answer.text != UNGROUNDED_ANSWER:
-                    save_response(api, key, version, today, response)
+                    # state.api() again: opening the reader may have read the
+                    # settings again, which reopens both connections.
+                    save_response(state.api(), key, version, today, response)
             except Exception:
                 api_log.exception("unexpected error answering %r", body.question[:200])
                 state.reset()

@@ -151,6 +151,8 @@ then `snapshot restore --neon`. Then `python -m nba_query_app.db.app_logins` cre
 the web app's two logins on it (read-only for the AI's SQL, and the API's own), with
 random passwords it saves straight to AWS SSM Parameter Store, where the live site
 reads them; nothing prints them. It also saves a random `VISITOR_HASH_KEY` there.
+Running it again changes both passwords; the live site picks up the new ones by
+itself (it reads Parameter Store again when it can't connect).
 The Gemini key goes into Parameter Store by hand, as `/nba-query-app/GEMINI_API_KEY`
 (type SecureString).
 

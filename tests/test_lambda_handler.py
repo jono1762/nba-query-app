@@ -35,7 +35,11 @@ class FakeSsm:
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in SETTINGS:
-        monkeypatch.delenv(name, raising=False)
+        # setenv first, so whatever a test sets is undone afterwards (delenv alone
+        # records nothing for a variable that wasn't set)
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(lambda_handler, "_from_ssm", set())
 
 
 def test_parameters_become_settings_named_after_the_prefix(monkeypatch) -> None:
@@ -58,6 +62,14 @@ def test_a_setting_already_in_the_environment_is_kept(monkeypatch) -> None:
     load_parameters("/nba-query-app", FakeSsm({"/nba-query-app/VISITOR_HASH_KEY": "from-ssm"}))
 
     assert os.environ["VISITOR_HASH_KEY"] == "from-the-environment"
+
+
+def test_loading_again_picks_up_a_changed_parameter(monkeypatch) -> None:
+    # e.g. db.app_logins gave the login a new password
+    load_parameters("/nba-query-app", FakeSsm({"/nba-query-app/API_DATABASE_URL": "old"}))
+    load_parameters("/nba-query-app", FakeSsm({"/nba-query-app/API_DATABASE_URL": "new"}))
+
+    assert os.environ["API_DATABASE_URL"] == "new"
 
 
 def test_config_reads_ssm_then_the_environment(monkeypatch) -> None:

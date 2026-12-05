@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -437,3 +438,33 @@ def test_a_nan_in_the_rows_is_sent_and_saved_as_null(make_client: MakeClient) ->
     assert response.status_code == 200
     assert response.json()["rows"] == [[None]]
     assert again.json()["cached"] is True
+
+
+@pytest.mark.parametrize("login", ["api_url", "reader_url"])
+def test_a_changed_password_is_picked_up_by_reading_the_settings_again(
+    logins: dict[str, str], login: str
+) -> None:
+    # db.app_logins changed the password: the settings first read still have the old one.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.")
+    current = make_config(logins, llm)
+    stale = replace(current, **{login: make_conninfo(getattr(current, login), password="old")})
+    configs = [stale, current]
+
+    with TestClient(create_app(lambda: configs.pop(0))) as client:
+        response = ask(client, "Top scorer?")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered"
+    assert configs == []  # read twice
+
+
+def test_still_unable_to_connect_after_reading_the_settings_again_is_500(
+    logins: dict[str, str],
+) -> None:
+    config = make_config(logins, FakeLlm())
+    stale = replace(config, api_url=make_conninfo(config.api_url, password="old"))
+
+    with TestClient(create_app(lambda: stale)) as client:
+        response = ask(client, "Top scorer?")
+
+    assert response.status_code == 500
