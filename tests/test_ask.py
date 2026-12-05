@@ -315,3 +315,14 @@ def test_an_answer_that_keeps_inventing_figures_is_replaced(reader: psycopg.Conn
 
     assert (answer.status, answer.text) == ("answered", UNGROUNDED_ANSWER)
     assert answer.rows == [("Luka Doncic", 73)]
+
+
+def test_repeating_an_invented_figure_on_the_retry_doesnt_make_it_pass(
+    reader: psycopg.Connection,
+) -> None:
+    # The retry's request names the invented figure, so it mustn't count as a source.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "He scored 81.", "He scored 81.")
+
+    answer = answerer(llm, reader).ask("Who scored the most?")
+
+    assert (answer.status, answer.text) == ("answered", UNGROUNDED_ANSWER)

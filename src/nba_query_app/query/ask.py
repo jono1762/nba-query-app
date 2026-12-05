@@ -209,7 +209,10 @@ class TwoStepAnswerer:
         )
         # The answer may only use figures from what it was shown (grounding.py): the
         # question, SQL, note and rows. One retry if it doesn't, then a plain message.
-        prompt = answer_request(question, sql, result, note=note)
+        # The retry's answer is checked against the original request, not the retry's,
+        # which names the invented figures (repeating them mustn't make them pass).
+        shown = answer_request(question, sql, result, note=note)
+        prompt = shown
         for attempt in range(2):
             try:
                 calls.append(
@@ -225,7 +228,7 @@ class TwoStepAnswerer:
                     **found,
                 )
             text = calls[-1].text.strip()
-            invented = unsupported_figures(text, [prompt])
+            invented = unsupported_figures(text, [shown])
             if not invented:
                 return finish("answered", text, **found)
             if attempt == 0 and time_left() >= MIN_REPAIR_SECONDS:
