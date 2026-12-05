@@ -23,6 +23,10 @@ are kept between requests (on AWS Lambda, between invocations of a warm instance
 and reopened if the database dropped them (Neon closes them when it goes to sleep).
 Requests are handled one at a time per process, since a connection can't be shared
 by two at once; on Lambda each instance takes one request at a time anyway.
+
+The visitor (for their hourly limit) is the connecting IP address, or on AWS, where
+every request comes through CloudFront (BEHIND_CLOUDFRONT), the address CloudFront
+reports in its CloudFront-Viewer-Address header (limits.viewer_address).
 """
 
 import json
@@ -47,7 +51,13 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from nba_query_app.api.cache import data_version, question_key, save_response, saved_response
-from nba_query_app.api.limits import count_ai_question, count_visitor, visitor_id
+from nba_query_app.api.limits import (
+    VIEWER_ADDRESS_HEADER,
+    count_ai_question,
+    count_visitor,
+    viewer_address,
+    visitor_id,
+)
 from nba_query_app.llm.client import LlmClient
 from nba_query_app.llm.gemini import gemini_from_env
 from nba_query_app.query.ask import (
@@ -93,6 +103,9 @@ class ApiConfig:
     visitor_hash_key: str  # secret key for hashing visitors' IP addresses (limits.py)
     questions_per_visitor_per_hour: int = QUESTIONS_PER_VISITOR_PER_HOUR
     ai_questions_per_day: int = AI_QUESTIONS_PER_DAY
+    # True on AWS: the visitor's IP comes from CloudFront's CloudFront-Viewer-Address
+    # header. Off locally, where anyone could send that header.
+    behind_cloudfront: bool = False
     today: Callable[[], date] = nba_today
 
     @classmethod
@@ -110,6 +123,7 @@ class ApiConfig:
                 os.environ.get("QUESTIONS_PER_VISITOR_PER_HOUR", QUESTIONS_PER_VISITOR_PER_HOUR)
             ),
             ai_questions_per_day=int(os.environ.get("AI_QUESTIONS_PER_DAY", AI_QUESTIONS_PER_DAY)),
+            behind_cloudfront=os.environ.get("BEHIND_CLOUDFRONT", "").lower() in ("1", "true"),
         )
 
 
@@ -197,7 +211,6 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
     @app.post("/api/ask")
     def ask(body: AskRequest, request: Request) -> JSONResponse:
         started = time.perf_counter()
-        visitor_ip = request.client.host if request.client else "unknown"
 
         def reply(status_code: int, content: dict[str, Any], **log: Any) -> JSONResponse:
             """The response, logged as one JSON line on the "nba_query_app.api" logger."""
@@ -224,7 +237,7 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
                 api = state.api()
                 visitor = count_visitor(
                     api,
-                    visitor_id(visitor_ip, config.visitor_hash_key),
+                    visitor_id(_visitor_ip(request, config), config.visitor_hash_key),
                     config.questions_per_visitor_per_hour,
                 )
                 if not visitor.allowed:
@@ -327,6 +340,18 @@ def answer_response(answer: Answer) -> dict[str, Any]:
         "rows": [[_json_value(v) for v in row] for row in answer.rows],
         "truncated": answer.truncated,
     }
+
+
+def _visitor_ip(request: Request, config: ApiConfig) -> str:
+    """The visitor's IP: CloudFront's report of it on AWS, else the connecting address.
+    Behind CloudFront without a usable header (a misconfiguration), every visitor
+    would look like CloudFront and share one limit, so that's logged."""
+    if config.behind_cloudfront:
+        ip = viewer_address(request.headers.get(VIEWER_ADDRESS_HEADER))
+        if ip is not None:
+            return ip
+        api_log.warning("no usable %s header; using the connecting address", VIEWER_ADDRESS_HEADER)
+    return request.client.host if request.client else "unknown"
 
 
 def _question_problem(question: str) -> str | None:

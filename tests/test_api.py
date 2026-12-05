@@ -66,17 +66,13 @@ def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
     clients: list[TestClient] = []
 
     def _make(
-        llm: FakeLlm, per_hour: int = 10, per_day: int = 100, webpage: bool = False
+        llm: FakeLlm,
+        per_hour: int = 10,
+        per_day: int = 100,
+        webpage: bool = False,
+        behind_cloudfront: bool = False,
     ) -> TestClient:
-        config = ApiConfig(
-            reader_url=logins["nba_reader"],
-            api_url=logins["nba_api"],
-            llm=llm,
-            visitor_hash_key="test-key",
-            questions_per_visitor_per_hour=per_hour,
-            ai_questions_per_day=per_day,
-            today=lambda: TODAY,
-        )
+        config = make_config(logins, llm, per_hour, per_day, behind_cloudfront)
         app = create_app(lambda: config)
         client = TestClient(add_webpage(app) if webpage else app)
         client.__enter__()  # runs the app's startup; __exit__ closes its connections
@@ -86,6 +82,25 @@ def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
     yield _make
     for client in clients:
         client.__exit__(None, None, None)
+
+
+def make_config(
+    logins: dict[str, str],
+    llm: FakeLlm,
+    per_hour: int = 10,
+    per_day: int = 100,
+    behind_cloudfront: bool = False,
+) -> ApiConfig:
+    return ApiConfig(
+        reader_url=logins["nba_reader"],
+        api_url=logins["nba_api"],
+        llm=llm,
+        visitor_hash_key="test-key",
+        questions_per_visitor_per_hour=per_hour,
+        ai_questions_per_day=per_day,
+        behind_cloudfront=behind_cloudfront,
+        today=lambda: TODAY,
+    )
 
 
 def ask(client: TestClient, question: str):
@@ -205,6 +220,43 @@ def test_visitor_limit(make_client: MakeClient) -> None:
     assert limited.json()["status"] == "limited"
     assert 0 < int(limited.headers["Retry-After"]) <= 3600
     assert limited.json()["retry_after"] == int(limited.headers["Retry-After"])
+
+
+def viewer(ip_and_port: str) -> dict[str, str]:
+    return {"CloudFront-Viewer-Address": ip_and_port}
+
+
+def test_behind_cloudfront_each_viewer_address_is_a_visitor(make_client: MakeClient) -> None:
+    client = make_client(FakeLlm(sql_reply(TOP_SCORER), "73."), per_hour=1, behind_cloudfront=True)
+    q = {"question": "Top scorer?"}
+
+    first = client.post("/api/ask", json=q, headers=viewer("203.0.113.7:51000"))
+    other = client.post("/api/ask", json=q, headers=viewer("198.51.100.2:443"))
+    again = client.post("/api/ask", json=q, headers=viewer("203.0.113.7:62000"))  # new port
+
+    assert [r.status_code for r in (first, other, again)] == [200, 200, 429]
+
+
+def test_viewer_address_is_ignored_unless_behind_cloudfront(make_client: MakeClient) -> None:
+    # Locally anyone could send the header, so it mustn't get round the limit.
+    client = make_client(FakeLlm(sql_reply(TOP_SCORER), "73."), per_hour=1)
+    q = {"question": "Top scorer?"}
+
+    first = client.post("/api/ask", json=q, headers=viewer("203.0.113.7:51000"))
+    forged = client.post("/api/ask", json=q, headers=viewer("198.51.100.2:443"))
+
+    assert [first.status_code, forged.status_code] == [200, 429]
+
+
+def test_behind_cloudfront_without_the_header_uses_the_connecting_address(
+    make_client: MakeClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = make_client(FakeLlm(sql_reply(TOP_SCORER), "73."), per_hour=1, behind_cloudfront=True)
+
+    responses = [ask(client, "Top scorer?"), ask(client, "Top scorer?")]
+
+    assert [r.status_code for r in responses] == [200, 429]
+    assert "no usable cloudfront-viewer-address header" in caplog.text
 
 
 def test_daily_limit_stops_new_questions_but_not_saved_ones(make_client: MakeClient) -> None:

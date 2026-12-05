@@ -164,8 +164,8 @@ curl localhost:8000/api/info     # newest game in the data, today, the season
 `text` (the answer, or a message fit to show a visitor), `sql`, `columns`, `rows`,
 `truncated` and `cached`. Limits, both settings in `.env`:
 - `QUESTIONS_PER_VISITOR_PER_HOUR` (default 10) per visitor (IP address, or its /64
-  block for IPv6; only a keyed hash is stored), cached
-  answers included. Over it: HTTP 429 with `Retry-After` (seconds to wait).
+  block for IPv6; only a keyed hash is stored; on AWS, the address CloudFront
+  reports, since every request comes from CloudFront), cached answers included. Over it: HTTP 429 with `Retry-After` (seconds to wait).
 - `AI_QUESTIONS_PER_DAY` (default 150) for everyone together, counting only
   questions that go to the AI; the day is Pacific time, when Gemini's allowance
   resets. Over it: HTTP 503, while already-saved answers still work.

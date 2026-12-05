@@ -36,7 +36,8 @@ for Postgres (PLAN step 17).
 ## A question, start to finish
 
 1. **Limits** (`api/limits.py`). Each visitor (their IP address, or its /64 block for
-   IPv6, stored only as a keyed hash) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
+   IPv6, stored only as a keyed hash; on AWS, the address CloudFront reports, since
+   every request arrives from CloudFront) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
    many seconds to wait.
 2. **Saved answer** (`api/cache.py`). The same question, ignoring case, accents and
    end punctuation, asked earlier the same day with the same data, is answered from
