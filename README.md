@@ -224,6 +224,7 @@ the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
 src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data loading,
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
+                     terminal.py: command-line output that never lags behind,
                      query/: SQL safety checker, read-only query runner, the AI's
                      instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,

@@ -40,6 +40,7 @@ from nba_query_app.seasons import (
     season_start_year,
     seasons_between,
 )
+from nba_query_app.terminal import line_buffered_stdout
 
 FIRST_SEASON = "1946-47"  # the first BAA season; the BAA became the NBA in 1949
 PLAY_IN_FIRST_SEASON = "2019-20"
@@ -141,6 +142,7 @@ def parse_args(argv: Sequence[str] | None, today: date) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    line_buffered_stdout()
     args = parse_args(argv, nba_today())
     season_types = SEASON_TYPE_CHOICES[args.season_type]
     print(f"Loading {len(args.seasons)} season(s) x {len(season_types)} type(s)...")
