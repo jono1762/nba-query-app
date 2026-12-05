@@ -1,4 +1,4 @@
-"""Run the web API locally, at http://127.0.0.1:8000:
+"""Run the webpage and the web API locally, at http://127.0.0.1:8000:
 
     uv run --env-file .env python -m nba_query_app.api
 
@@ -11,8 +11,8 @@ import logging
 
 import uvicorn
 
-from nba_query_app.api.app import app
+from nba_query_app.api.app import add_webpage, app
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(add_webpage(app), host="127.0.0.1", port=8000)

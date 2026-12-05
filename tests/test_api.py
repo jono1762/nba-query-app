@@ -19,9 +19,11 @@ from nba_query_app.api.app import (
     ERROR_TEXT,
     FAILED_TEXT,
     NOT_FOUND_TEXT,
+    WEB_DIR,
     WRONG_METHOD_TEXT,
     ApiConfig,
     _json_value,
+    add_webpage,
     create_app,
 )
 from nba_query_app.llm.client import LlmUnavailableError
@@ -63,7 +65,9 @@ def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
     """make_client(llm, per_hour=..., per_day=...) -> a TestClient for a new app."""
     clients: list[TestClient] = []
 
-    def _make(llm: FakeLlm, per_hour: int = 10, per_day: int = 100) -> TestClient:
+    def _make(
+        llm: FakeLlm, per_hour: int = 10, per_day: int = 100, webpage: bool = False
+    ) -> TestClient:
         config = ApiConfig(
             reader_url=logins["nba_reader"],
             api_url=logins["nba_api"],
@@ -73,7 +77,8 @@ def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
             ai_questions_per_day=per_day,
             today=lambda: TODAY,
         )
-        client = TestClient(create_app(lambda: config))
+        app = create_app(lambda: config)
+        client = TestClient(add_webpage(app) if webpage else app)
         client.__enter__()  # runs the app's startup; __exit__ closes its connections
         clients.append(client)
         return client
@@ -284,3 +289,26 @@ def test_info(make_client: MakeClient) -> None:
 )
 def test_json_value(value: object, expected: object) -> None:
     assert _json_value(value) == expected
+
+
+def test_local_server_serves_the_webpage_next_to_the_api(make_client: MakeClient) -> None:
+    client = make_client(FakeLlm(sql_reply(TOP_SCORER), "73."), webpage=True)
+
+    page = client.get("/")
+    script = client.get("/app.js")
+
+    assert page.status_code == 200
+    assert 'id="ask-form"' in page.text
+    assert script.status_code == 200
+    assert client.get("/api/info").json()["season"] == "2026-27"
+    assert ask(client, "Top scorer?").json()["status"] == "answered"
+    assert client.get("/nothing-here").status_code == 404
+
+
+def test_webpage_inserts_text_never_html() -> None:
+    """Questions, answers and rows go into the page as text, so none of it can run as
+    code (cross-site scripting)."""
+    script = (WEB_DIR / "app.js").read_text()
+
+    for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert risky not in script

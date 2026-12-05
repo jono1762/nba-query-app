@@ -35,12 +35,14 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
@@ -67,6 +69,8 @@ AI_QUESTIONS_PER_DAY = 150
 # How long to tell the visitor to wait when the AI is unavailable.
 AI_RETRY_SECONDS = 60
 CONNECT_TIMEOUT_SECONDS = 10
+# The webpage (index.html, style.css, app.js), at the top of the repository.
+WEB_DIR = Path(__file__).resolve().parents[3] / "web"
 
 FAILED_TEXT = {
     "ai_unavailable": (
@@ -302,6 +306,14 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
             headers=getattr(error, "headers", None),
         )
 
+    return app
+
+
+def add_webpage(app: FastAPI, directory: Path = WEB_DIR) -> FastAPI:
+    """Serve the webpage from `directory` at /, next to the API, for running locally.
+    On AWS the page comes from S3 through CloudFront instead, so the Lambda app
+    doesn't include it."""
+    app.mount("/", StaticFiles(directory=directory, html=True), name="webpage")
     return app
 
 

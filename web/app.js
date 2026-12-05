@@ -1,0 +1,203 @@
+// The webpage's only script: sends the question to POST /api/ask and shows the
+// reply (see src/nba_query_app/api/app.py for its shape). No framework.
+// Everything from the API is inserted as text (textContent), never as HTML, so
+// nothing in a question, answer or row can run as code in the page.
+
+"use strict";
+
+// The API answers within about 25 s (QUESTION_SECONDS); give up a little after.
+const TIMEOUT_MS = 40000;
+
+const form = document.getElementById("ask-form");
+const input = document.getElementById("question");
+const button = document.getElementById("ask-button");
+const result = document.getElementById("result");
+const dataThrough = document.getElementById("data-through");
+
+let busy = false;
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  ask(input.value);
+});
+
+for (const example of document.querySelectorAll(".example")) {
+  example.addEventListener("click", () => {
+    input.value = example.textContent;
+    ask(example.textContent);
+  });
+}
+
+showDataThrough();
+
+// A link with ?q=... asks that question straight away, so answers can be shared.
+const shared = new URLSearchParams(location.search).get("q");
+if (shared) {
+  input.value = shared;
+  ask(shared);
+}
+
+async function showDataThrough() {
+  try {
+    const response = await fetch("/api/info");
+    const info = await response.json();
+    if (info.latest_game_date) {
+      dataThrough.textContent =
+        `Games up to ${formatDate(info.latest_game_date)}: regular season, ` +
+        "NBA Cup final, play-in and playoffs.";
+    }
+  } catch {
+    // Keep the general note already on the page.
+  }
+}
+
+async function ask(question) {
+  question = question.trim();
+  if (!question || busy) return;
+  busy = true;
+  button.disabled = true;
+  history.replaceState(null, "", `?q=${encodeURIComponent(question)}`);
+
+  const started = Date.now();
+  const working = element("p", "working", "Working on it…");
+  const tick = setInterval(() => {
+    const seconds = Math.round((Date.now() - started) / 1000);
+    working.textContent = `Working on it… ${seconds} s (usually 5 to 15)`;
+  }, 1000);
+  show("working", working);
+
+  try {
+    const reply = await post(question);
+    showReply(question, reply);
+  } catch (error) {
+    const text = error.name === "AbortError"
+      ? "That took too long. Please try again, or try a simpler question."
+      : "Couldn't reach the server. Check your connection and try again.";
+    showReply(question, { status: "failed", text });
+  } finally {
+    clearInterval(tick);
+    busy = false;
+    button.disabled = false;
+  }
+}
+
+async function post(question) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+      signal: controller.signal,
+    });
+    try {
+      return await response.json();
+    } catch {
+      // Not our JSON, e.g. a gateway's own error page.
+      return { status: "failed", text: "Something went wrong on our side. Please try again in a minute." };
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function showReply(question, reply) {
+  const parts = [element("p", "asked", question)];
+
+  if (reply.status === "answered") {
+    parts.push(element("p", "answer", reply.text));
+  } else {
+    const label = {
+      refused: "Can't answer that: ",
+      limited: "Limit reached: ",
+    }[reply.status] || "";
+    const p = element("p", "answer");
+    if (label) p.append(element("span", "label", label));
+    p.append(reply.text);
+    if (reply.status === "limited" && reply.retry_after) {
+      p.append(` (${waitText(reply.retry_after)})`);
+    }
+    parts.push(p);
+  }
+
+  if (reply.columns && reply.columns.length) {
+    parts.push(table(reply.columns, reply.rows));
+    const notes = [];
+    if (reply.truncated) notes.push(`Showing the first ${reply.rows.length} rows.`);
+    if (!reply.rows.length) notes.push("The query returned no rows.");
+    if (reply.rows.some((row) => row.includes(null))) notes.push("— means not recorded.");
+    if (reply.cached) notes.push("Saved answer: this question was asked earlier today.");
+    if (notes.length) parts.push(element("p", "meta", notes.join(" ")));
+  }
+
+  if (reply.sql) {
+    const details = element("details");
+    details.append(element("summary", null, "Show SQL"), element("pre", null, reply.sql));
+    parts.push(details);
+  }
+
+  show(reply.status, ...parts);
+}
+
+function table(columns, rows) {
+  const numeric = columns.map((_, i) =>
+    rows.length > 0 && rows.every((row) => row[i] === null || typeof row[i] === "number"));
+  const head = element("tr");
+  columns.forEach((name, i) => {
+    head.append(element("th", numeric[i] ? "number" : null, name.replaceAll("_", " ")));
+  });
+  const body = rows.map((row) => {
+    const tr = element("tr");
+    row.forEach((value, i) => {
+      const cls = value === null ? "missing" : numeric[i] ? "number" : null;
+      tr.append(element("td", cls, formatValue(value, columns[i])));
+    });
+    return tr;
+  });
+  const t = element("table");
+  t.append(element("thead"), element("tbody"));
+  t.tHead.append(head);
+  t.tBodies[0].append(...body);
+  const wrap = element("div", "table-wrap");
+  wrap.append(t);
+  return wrap;
+}
+
+function formatValue(value, column) {
+  if (value === null) return "—";
+  if (typeof value === "number") {
+    // IDs and years read wrong with thousands separators (2,544; 1,998).
+    if (/(^|_)(id|year)$/i.test(column)) return String(value);
+    return value.toLocaleString("en-US", { maximumFractionDigits: 3 });
+  }
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDate(value);
+  return String(value);
+}
+
+// "2026-11-20" -> "Nov 20, 2026", read as a calendar date (no time-zone shift).
+function formatDate(iso) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-US", {
+    month: "short", day: "numeric", year: "numeric",
+  });
+}
+
+function waitText(seconds) {
+  if (seconds < 90) return "try again in about a minute";
+  if (seconds < 5400) return `try again in about ${Math.round(seconds / 60)} minutes`;
+  return `try again in about ${Math.round(seconds / 3600)} hours`;
+}
+
+function show(status, ...children) {
+  result.className = `result ${status}`;
+  result.replaceChildren(...children);
+  result.hidden = false;
+}
+
+function element(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}

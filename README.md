@@ -4,8 +4,8 @@ Ask questions about NBA player stats in plain English. An LLM turns the question
 into SQL, the SQL is safety-checked and run against a Postgres database of real
 NBA data, and the answer comes from the query results.
 
-Status: works end to end from the command line (steps 1-14 of `docs/PLAN.md`).
-The web API, webpage and AWS hosting are next.
+Status: works end to end on your own machine, in the browser or from the command
+line (steps 1-16 of `docs/PLAN.md`). AWS hosting is next.
 
 ## Getting started
 
@@ -59,6 +59,9 @@ is git-ignored, so it never goes to GitHub.
 ```bash
 uv run --env-file .env python -m nba_query_app.ask "Who scored the most points in 2025-26?"
 ```
+
+Or in the browser: run `uv run --env-file .env python -m nba_query_app.api` and open
+http://127.0.0.1:8000.
 
 ## Development
 
@@ -126,14 +129,27 @@ uv run --env-file .env python -m nba_query_app.ask "Who scored the most points i
 It prints the answer, then the SQL the AI wrote, the result rows, and the AI calls,
 tokens and time used, with what it would cost if billing were on.
 
-### Web API
-
-The same, over HTTP, as the webpage will use it. Also needs `API_DATABASE_URL` and
-`VISITOR_HASH_KEY` (the secret key for hashing visitors' IP addresses; any long
-random text) in `.env`.
+### In the browser
 
 ```bash
 uv run --env-file .env python -m nba_query_app.api     # serves http://127.0.0.1:8000
+```
+
+Then open http://127.0.0.1:8000 (on Windows, in your normal browser: WSL passes it
+through). Also needs `API_DATABASE_URL` and `VISITOR_HASH_KEY` (the secret key for
+hashing visitors' IP addresses; any long random text) in `.env`.
+
+The page (`web/`: plain HTML, CSS and JavaScript, no framework) has the question box,
+example questions, the answer with the results table under it, and the SQL behind a
+"Show SQL" toggle. Refusals, limits and errors get a plain message. A link like
+`http://127.0.0.1:8000/?q=Who+won+the+1998+NBA+championship` asks that question
+straight away, so answers can be shared.
+
+### Web API
+
+What the page uses, served by the same command:
+
+```bash
 
 curl -X POST localhost:8000/api/ask -H 'content-type: application/json' \
   -d '{"question": "Who scored the most points in 2025-26?"}'
@@ -212,6 +228,7 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      and saved answers,
                      ask.py: ask a question from the command line,
                      accuracy.py, accuracy_cases.py: the accuracy test)
+web/                 the webpage (HTML, CSS, JavaScript; no framework)
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests
 docs/ARCHITECTURE.md how it works: a question's path, the safety layers, the data

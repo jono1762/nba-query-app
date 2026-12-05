@@ -20,9 +20,9 @@ Built so far:
 - retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
 - accuracy test: questions with hand-checked SQL, scored against the real app
 - web API (FastAPI): `POST /api/ask` and `GET /api/info`, with per-visitor and daily limits and saved answers
+- webpage (`web/`, plain HTML/CSS/JS), served next to the API when run locally
 
 Not built yet:
-- webpage
 - AWS deploy
 
 The phased plan, with decisions, trade-offs and a progress table, is in `docs/PLAN.md`. Update its progress table and any changed decisions in the same branch as the work.
@@ -46,7 +46,7 @@ uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] 
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
-uv run --env-file .env python -m nba_query_app.api          # the web API on http://127.0.0.1:8000 (real AI)
+uv run --env-file .env python -m nba_query_app.api          # webpage + web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 39 questions
 ```
 
@@ -142,6 +142,12 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - Limits are fixed windows (this hour UTC; this day Pacific, when Gemini's allowance resets), counted with one upsert each, refused requests included. A visitor is `limits.visitor_id`: an HMAC (keyed hash) of their IP, keyed with `VISITOR_HASH_KEY` (a setting, deliberately not in the database, so stored hashes can't be reversed by trying every IPv4 address), with IPv6 counted by /64 block (a home connection gets a whole block). The IP is `request.client.host`; behind CloudFront that will need the forwarded viewer address, step 17. Settings: `QUESTIONS_PER_VISITOR_PER_HOUR` (10), `AI_QUESTIONS_PER_DAY` (150).
 - The cache key is `question_key` (lower case, no accents, single spaces, no end punctuation) plus `nba.meta.data_version` and the US Eastern date; saving deletes entries for older versions or days. So the daily update needs to clear nothing.
 - `create_app(config)` takes a function returning `ApiConfig`, called on the first request, so importing `app` needs no settings and tests pass a fake AI.
+
+**Webpage** (`web/`: `index.html`, `style.css`, `app.js`; no framework, no build step). It calls `/api/info` for "Games up to <date>" and `POST /api/ask` (relative URLs, so it works wherever the API is on the same address, as CloudFront will arrange). Example questions are buttons in `index.html` (ones that pass the accuracy test). `?q=` in the URL asks that question on load, and each question updates it, so answers can be shared.
+- Everything from the API is inserted with `textContent`, never as HTML; `test_webpage_inserts_text_never_html` fails on `innerHTML` and friends.
+- Table cells: numbers get thousands separators except columns ending in `id` or `year`; `YYYY-MM-DD` strings show as "Mar 10, 2026" (parsed as a calendar date, no time-zone shift); NULL shows as "—" (not recorded). A `limited` reply's `retry_after` becomes "try again in about N minutes". A request gives up after 40 s (the API's budget is 25 s).
+- Locally, `api.app.add_webpage` mounts `web/` at `/` (after the API routes). The Lambda app won't: on AWS the page comes from S3 through CloudFront.
+- Nothing tests the page in a browser; `node --check web/app.js` checks its syntax.
 
 **Accuracy test** (`accuracy.py`, questions in `accuracy_cases.py`). Each `Case` has a question, a kind (for seeing which kinds fail) and a hand-checked correct query (`None` means the app should refuse). Both run against the real database each time, so answers never go stale and "this season" works; no frozen copy. `grade` checks two things: the rows (the app's rows hold the correct query's values in the same order; extra columns and later rows are fine; numbers within rounding; `any_of` for a team's abbreviation or name) and the answer (states the first row's values, isn't `UNGROUNDED_ANSWER`, has `answer_includes` and none of `answer_excludes`). Correct queries return only the deciding values, are regular season unless asked otherwise (as the AI is told), and mustn't repeat a worked example from `prompt.py`. A test runs every correct query through the safety checker on the empty schema. Results go to `accuracy_results/` (git-ignored).
 
