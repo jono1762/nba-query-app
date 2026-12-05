@@ -12,7 +12,7 @@ and the NBA Cup final), about 1.5 million player box-score rows, with player
 details such as position, height, college and draft. The site runs on AWS (Lambda
 and CloudFront, in Sydney) with the database on Neon, at no monthly cost, and every
 merge to `main` is tested and deployed automatically. New games are added every
-afternoon (Perth time) by a scheduled update.
+afternoon, Perth time, by a scheduled update.
 
 How it works, from a question's path to the safety layers: `docs/ARCHITECTURE.md`.
 The build plan, with the decisions and trade-offs behind it: `docs/PLAN.md`.
@@ -117,19 +117,22 @@ To run it every day (Windows with WSL; stats.nba.com blocks cloud servers, so it
 runs on a home PC):
 
 ```bash
-scripts/schedule_update.sh            # a Windows scheduled task: 4 pm daily, and at sign-in
+scripts/schedule_update.sh            # a Windows scheduled task: daily, and at sign-in
+scripts/schedule_update.sh --at 17:30 # the same, at a local time you choose
 scripts/schedule_update.sh --remove   # delete it
 uv run python -m nba_query_app.notify # check notifications reach you
 ```
 
 The task runs `scripts/daily_update.sh` hidden, as you, while you're signed in to
-Windows: daily at 4 pm, and 5 minutes after each sign-in, so the data catches up
-whenever the PC is on. If the PC is off or asleep at 4 pm, it runs as soon as it's
+Windows: daily at 4 pm Perth time, a couple of hours after the last US games end
+all year (3 or 4 am in New York; the script converts it to your PC's time zone), and
+5 minutes after each sign-in, so the data catches up whenever the PC is on. If the PC is off or asleep at the daily time, it runs as soon as it's
 back, and a day missed is caught up by the next run (each run fetches the whole
-season; extra runs change nothing). Its
+season; extra runs change nothing). Perth has no daylight saving; on a PC whose time
+zone has it, the run moves by an hour when the clocks change (run the script again
+to re-sync). Its
 output goes to `logs/daily-update.log` (the last 5,000 lines); Windows' Task
-Scheduler app shows when it last ran and its result. 4 pm in Perth is a few hours
-after the last US games end; elsewhere, change the time in the script.
+Scheduler app shows when it last ran and its result.
 
 The same commands work on Neon, the hosted database the live site uses: set
 `NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.

@@ -3,7 +3,7 @@ database) and, if it's running, the local database too.
 
     uv run --env-file .env python -m nba_query_app.ingest.update
 
-A Windows scheduled task runs it every afternoon and whenever you sign in to Windows
+A Windows scheduled task runs it daily (4 pm Perth time) and whenever you sign in to Windows
 (scripts/daily_update.sh, installed by scripts/schedule_update.sh). Each run:
 1. downloads the current season once: each season type's player and team logs
    (two requests each, so at most 8);
