@@ -110,7 +110,7 @@ were made after seeing the questions, so a new question will do somewhat worse t
 | AWS (Lambda, CloudFront, S3, SSM, CloudWatch) | $0 | $0: within the free allowances |
 | Neon Postgres (free plan: 333 MB of its 1 GB) | $0 | $0 |
 
-A new question takes two AI calls (about 6,000 input tokens), three if the query
+A new question takes two AI calls (about 7,000 input tokens), three if the query
 needed fixing. A question asked again the same day is answered from the saved copy
 with no AI calls (until new games are loaded). The daily limit of 150 new questions
 keeps the site inside Gemini's free allowance, and an AWS budget sends an alert at
