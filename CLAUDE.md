@@ -24,9 +24,7 @@ Built so far:
 - data snapshots (`db/snapshot.py`): export every nba row to one zip, restore it into a new database (downloading the latest GitHub release by default)
 - AWS deploy (`template.yaml`, `scripts/deploy.sh`): webpage in S3 and the API on Lambda behind CloudFront, data on Neon, all in Sydney
 - automatic deploys: every merge to `main` deploys from GitHub Actions after the checks pass (`deploy/github-deploy-roles.yaml`)
-
-Not built yet:
-- the scheduled daily update (step 19)
+- the daily update (`ingest/update.py`): the current season into Neon and the local database, birth-date re-checks, quality report, a Windows notification only when something needs a person; a Windows scheduled task runs it at 4 pm (`scripts/schedule_update.sh`)
 
 The phased plan, with decisions, trade-offs and a progress table, is in `docs/PLAN.md`. Update its progress table and any changed decisions in the same branch as the work.
 
@@ -48,6 +46,8 @@ uv run --env-file .env pytest tests/test_load.py::test_corrected_stat_is_updated
 uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] [--season-type regular|cup-final|play-in|playoffs|all]
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
+uv run --env-file .env python -m nba_query_app.ingest.update [--no-local]   # the daily update: current season into Neon (and local if running)
+uv run python -m nba_query_app.notify                      # send a test Windows notification
 uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE]   # load a snapshot into a migrated, empty DB (no FILE: download the latest release)
 uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE]    # write nba-snapshot.zip (git-ignored)
 uv run --env-file .env python -m nba_query_app.db.app_logins   # Neon: (re)create the app's two logins, save their URLs to SSM (needs `aws login`)
@@ -59,6 +59,7 @@ uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]  
 Add `--neon` to `migrate`, `snapshot`, `backfill`, `player_details` or `quality` to work on Neon (the hosted database) instead of the local one.
 
 ```bash
+scripts/schedule_update.sh [--remove]   # create/replace (or delete) the Windows scheduled task for the daily update
 scripts/deploy.sh [--preview]   # build the Lambda package, sam deploy, upload web/, clear CloudFront's copy (needs `aws login`)
 aws logs tail /aws/lambda/nba-query-app-api --since 1h   # the live API's logs
 ```
@@ -73,7 +74,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 
 The big picture (a question's path, the safety layers, the data, the key decisions and why) is in `docs/ARCHITECTURE.md`. This section is the code-level detail: names, contracts and gotchas.
 
-**Data flow.** `ingest/backfill.py` runs, for each season and season type: fetch the player-level and team-level logs (two requests) → normalize both together → load. Each one commits on its own, so a crash keeps earlier seasons.
+**Data flow.** `ingest/backfill.py` runs, for each season and season type: fetch the player-level and team-level logs (two requests) → normalize both together → load. Each one commits on its own, so a crash keeps earlier seasons. The two halves are separate functions, `fetch_season` (→ `FetchedSeason`) and `load_season`, so the daily update can download once and load several databases.
 - `ingest/fetch.py` calls stats.nba.com `LeagueGameLog`, which returns a whole season in one request: `level="player"` gives one row per player per game, `level="team"` one row per team per game. It also fetches player details: `fetch_player_index` (every player in history, one request) and `fetch_player_info` (one player, with birth date; `None` when the source has no record, which it signals with an empty body). All requests retry with increasing waits and raise `FetchError` after the last attempt. Each attempt also has a hard total time limit (`deadline`, 120 s, run on a daemon thread that's abandoned past it), because requests' `timeout` only limits each wait for data, so a trickling connection could otherwise hang an unattended run.
 - `ingest/normalize.py` is pure, with no network or database access. It turns the response into a `Batch` of frozen dataclasses: `Team`, `Player`, `Game`, `PlayerGameStats` and `TeamGameStats`. It takes the player-level and team-level responses together (`normalize_team_game_log` handles the team one).
 - `ingest/load.py` upserts a `Batch` in one transaction.
@@ -81,6 +82,11 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - `ingest/cup.py` (pure) handles the NBA Cup request, which returns *every* Cup game: `final_only` keeps the final's rows for loading, and `cup_rounds` works out each game's round. A team's first 4 Cup games are group games, its 5th the quarterfinal, its 6th the semifinal, its 7th the final. `load.load_cup_rounds` then tags the stored games; it refuses if a Cup game isn't loaded yet, which is why the regular season comes first in `SEASON_TYPES`.
 - `ingest/playoffs.py` (pure) infers each playoff game's round and game number within its series from who played whom, since the source's round labels are unreliable before 2001-02. Completed playoffs count back from the Finals (the one series whose winner plays no later series), which handles old byes and uneven brackets. Playoffs in progress count forward with the current 4-round format. Anything that isn't a knockout bracket (a team in two series at once, a loser playing on) returns None, left without rounds and counted. The one exception, the 1953-54 round robin before its division finals, is split off by date (`ROUND_ROBIN_LAST_DAY`): round 1, `Round Robin`, which the `playoff_series` view leaves out. `normalize.py` adds the result to the playoff `Game` rows, because one playoffs request holds the whole season's playoffs.
 - Network, sleep and logging are injected as parameters (`request=`, `fetch=`, `sleep=`, `log=`), so tests never hit stats.nba.com or actually wait.
+
+**The daily update** (`ingest/update.py`, `python -m nba_query_app.ingest.update`). `run_update(targets, today)` downloads every season type of the current season first (`backfill.jobs` + `fetch_season`), so nothing is loaded anywhere unless every download worked; then for each `Target` (Neon, required; local from `DATABASE_URL`, skipped with a note if it can't be reached, e.g. Docker stopped; `--no-local` leaves it out): `load_season` each, `refresh_player_details`, `recheck_birth_dates`, then the quality checks (`quality=` is injectable, since they need the full history). The player index and each birth date are fetched once for all targets (`functools.cache`). Expected failures never raise: they go in `UpdateResult.problems` (anything needing a person, including unexplained quality violations) or `notes` (skipped local DB, changed birth dates). `main` prints them; with problems it shows a Windows notification (`notification_text`) and exits 1, and a missing setting or a crash is a problem too.
+- `notify.py`: `windows_notification(title, message)` runs `powershell.exe -EncodedCommand` (the script UTF-16LE base64-encoded, so no text passes through a shell; quotes, curly ones included, doubled inside PowerShell single-quoted strings) with Windows' built-in notification API, as the registered "Windows PowerShell" app. Returns False rather than raising if it can't (not on WSL). Standard library only, so `daily_update.sh` can run it with the system `python3` (`PYTHONPATH=src`) when the project environment is what's broken; finds `powershell.exe` on PATH or at its standard `/mnt/c` path.
+- `scripts/daily_update.sh` appends the update's output to `logs/daily-update.log` (git-ignored, trimmed to 5,000 lines), adds `~/.local/bin` to PATH (for uv), and sends its own notification for an exit status other than 0 or 1 (the update couldn't run at all).
+- `scripts/schedule_update.sh` registers the task "NBA Query App daily update" through PowerShell (`Register-ScheduledTask`, the commands sent with `-EncodedCommand`: read from stdin, PowerShell silently skipped multi-line commands, and the script then wrongly reported success; it now checks the task exists): `conhost.exe --headless wsl.exe -d <distro> -- bash -l <script>` (no console window), daily at 16:00 Windows time, `StartWhenAvailable` (a missed time runs when the PC is back), interactive logon (runs only while signed in, so notifications show), 1-hour limit. `$ProgressPreference = 'SilentlyContinue'`, or PowerShell prints progress bars as XML.
 
 **Command-line output is never held back.** Through a pipe or into a file (`backfill | tee backfill.log`), Python saves printed lines up and writes them in 8 KB chunks, so a log can look frozen for many minutes while work goes on. So every `main()` starts with `terminal.line_buffered_stdout()`, which sends each line out as it's printed; `test_every_command_line_tool_calls_it_first` checks a new one does. Logging (the web API) goes to stderr, which Python already sends line by line. Before deciding a long job is stuck, check its real progress (e.g. row counts in the database), not only its log.
 
@@ -214,7 +220,7 @@ Consequences of this setup:
 
 ## Constraints to keep in mind
 
-- **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
+- **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update is a Windows scheduled task on the home PC that re-fetches the current season (two requests per season type), relying on idempotent upserts.
 - **Two databases with the same data:** the local Docker one (`DATABASE_URL`) and Neon in Sydney (`NEON_DATABASE_URL`, `--neon`), which the live site uses. Neon was set up from the snapshot on 2026-12-05 (Postgres 18; about 333 MB of the free plan's storage). Its compute sleeps after 5 minutes idle.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.

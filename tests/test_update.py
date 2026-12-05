@@ -1,0 +1,194 @@
+"""The daily update: download once, load every database, alert only when needed."""
+
+import base64
+import json
+from datetime import date
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from nba_query_app.db.migrate import apply_migrations
+from nba_query_app.ingest.fetch import FetchError
+from nba_query_app.ingest.update import Target, notification_text, run_update, targets_from_env
+from nba_query_app.notify import notification_script, windows_notification
+
+FIXTURES = Path(__file__).parent / "fixtures"
+PLAYER_LOG = FIXTURES / "leaguegamelog_2026-27_two_games.json"
+TEAM_LOG = FIXTURES / "leaguegamelog_2026-27_two_games_team.json"
+INDEX = FIXTURES / "playerindex_sample.json"
+TODAY = date(2026, 11, 20)  # in the 2026-27 season
+UNREACHABLE = "postgresql://nobody:x@127.0.0.1:1/none"  # nothing listens on port 1
+
+
+def empty_log() -> dict:
+    headers = json.loads(PLAYER_LOG.read_text())["resultSets"][0]["headers"]
+    return {"resultSets": [{"headers": headers, "rowSet": []}]}
+
+
+class FakeNba:
+    """stats.nba.com: two real 2026-27 regular-season games, nothing else; counts calls."""
+
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.calls: list[tuple] = []
+        self.fail_on = fail_on
+
+    def log(self, season: str, season_type: str, level: str) -> dict:
+        self.calls.append((season_type, level))
+        if season_type == self.fail_on:
+            raise FetchError(f"Giving up on {season} {season_type}")
+        if season_type == "Regular Season":
+            return json.loads((PLAYER_LOG if level == "player" else TEAM_LOG).read_text())
+        return empty_log()
+
+    def index(self) -> dict:
+        self.calls.append(("index",))
+        return json.loads(INDEX.read_text())
+
+    def info(self, player_id: int) -> None:
+        self.calls.append(("info", player_id))
+        return None
+
+
+@pytest.fixture
+def migrated_url(db: psycopg.Connection, test_db_url: str) -> str:
+    apply_migrations(db)
+    return test_db_url
+
+
+def update(targets, nba, quality=lambda conn, season, log: 0, logs=None):
+    return run_update(
+        targets,
+        TODAY,
+        fetch=nba.log,
+        fetch_index=nba.index,
+        fetch_info=nba.info,
+        quality=quality,
+        sleep=lambda s: None,
+        log=(logs if logs is not None else []).append,
+    )
+
+
+def game_log_calls(nba: FakeNba) -> list[tuple]:
+    return [call for call in nba.calls if call[0] not in ("index", "info")]
+
+
+def game_rows(url: str) -> int:
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT count(*) FROM nba.player_game_stats").fetchone()[0]
+
+
+def test_a_normal_day_loads_the_season_with_no_problems(migrated_url: str) -> None:
+    nba = FakeNba()
+    result = update([Target("Neon", migrated_url, required=True)], nba)
+
+    assert result.season == "2026-27"
+    assert result.problems == []
+    assert game_rows(migrated_url) > 0
+    # Every season type for 2026-27, player and team logs: 8 requests.
+    assert len(game_log_calls(nba)) == 8
+
+
+def test_two_databases_share_one_download(migrated_url: str) -> None:
+    nba = FakeNba()
+    targets = [Target("Neon", migrated_url, True), Target("local", migrated_url, False)]
+    result = update(targets, nba)
+
+    assert result.problems == []
+    assert len(game_log_calls(nba)) == 8  # not 16
+    assert nba.calls.count(("index",)) == 1  # the player index too
+    infos = [c for c in nba.calls if c[0] == "info"]
+    assert len(infos) == len(set(infos))  # each birth date asked for once
+
+
+def test_a_failed_download_loads_nothing_and_is_a_problem(migrated_url: str) -> None:
+    nba = FakeNba(fail_on="Playoffs")  # the last season type, after the others worked
+    result = update([Target("Neon", migrated_url, True)], nba)
+
+    assert result.problems == ["Downloading 2026-27 failed: Giving up on 2026-27 Playoffs"]
+    assert game_rows(migrated_url) == 0  # the regular season wasn't loaded either
+
+
+def test_neon_unreachable_is_a_problem_but_local_unreachable_is_only_a_note() -> None:
+    result = update(
+        [Target("Neon", UNREACHABLE, True), Target("local", UNREACHABLE, False)], FakeNba()
+    )
+
+    assert len(result.problems) == 1
+    assert result.problems[0].startswith("Couldn't connect to Neon:")
+    assert result.notes == ["local database not running; skipped."]
+
+
+def test_unexplained_quality_problems_need_a_person(migrated_url: str) -> None:
+    result = update(
+        [Target("Neon", migrated_url, True)], FakeNba(), quality=lambda conn, season, log: 2
+    )
+    assert result.problems == ["Neon: the data-quality checks found 2 unexplained problem(s)."]
+
+
+def test_an_error_while_loading_one_database_is_a_problem_and_the_next_still_runs(
+    migrated_url: str,
+) -> None:
+    def broken_quality(conn, season, log):
+        raise RuntimeError("boom")
+
+    targets = [Target("Neon", migrated_url, True), Target("local", UNREACHABLE, False)]
+    result = update(targets, FakeNba(), quality=broken_quality)
+
+    assert result.problems == ["Updating Neon failed: boom"]
+    assert result.notes == ["local database not running; skipped."]
+
+
+def test_the_notification_says_what_went_wrong_and_where_to_look(migrated_url: str) -> None:
+    result = update([Target("Neon", UNREACHABLE, True)], FakeNba())
+    title, message = notification_text(result)
+
+    assert title == "NBA data update needs a look"
+    assert message.startswith("Couldn't connect to Neon:")
+    assert message.endswith("Details: logs/daily-update.log in the project folder.")
+
+
+def test_targets_are_neon_then_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEON_DATABASE_URL", "postgresql://neon")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://local")
+
+    assert targets_from_env() == [
+        Target("Neon", "postgresql://neon", True),
+        Target("local", "postgresql://local", False),
+    ]
+    assert targets_from_env(include_local=False) == [Target("Neon", "postgresql://neon", True)]
+
+    monkeypatch.delenv("NEON_DATABASE_URL")
+    with pytest.raises(SystemExit, match="NEON_DATABASE_URL isn't set"):
+        targets_from_env()
+
+
+# --- Notifications --------------------------------------------------------------------
+
+
+def test_notification_text_cannot_break_out_of_its_quotes() -> None:
+    script = notification_script("Title", "it's \u2019quoted\u2019; Remove-Item C:\\")
+    assert "'it''s \u2019\u2019quoted\u2019\u2019; Remove-Item C:\\'" in script
+
+
+def test_long_messages_are_shortened() -> None:
+    script = notification_script("Title", "x" * 1000)
+    assert "x" * 399 + "…'" in script
+    assert "x" * 400 not in script
+
+
+def test_the_script_is_sent_encoded_to_powershell() -> None:
+    sent = []
+    assert windows_notification("T", "M", run=lambda args, **kw: sent.append(args))
+
+    program, *options, encoded = sent[0]
+    assert program.endswith("powershell.exe")
+    assert options == ["-NoProfile", "-NonInteractive", "-EncodedCommand"]
+    assert base64.b64decode(encoded).decode("utf-16-le") == notification_script("T", "M")
+
+
+def test_no_powershell_means_no_notification_rather_than_a_crash() -> None:
+    def missing(args, **kw):
+        raise FileNotFoundError("powershell.exe")
+
+    assert windows_notification("T", "M", run=missing) is False

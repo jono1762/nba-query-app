@@ -29,3 +29,4 @@ nba-snapshot*.zip
 
 # Accuracy test output
 accuracy_results/
+logs/

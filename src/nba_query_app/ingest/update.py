@@ -1,0 +1,223 @@
+"""The daily update: bring the current season up to date on Neon (the live site's
+database) and, if it's running, the local database too.
+
+    uv run --env-file .env python -m nba_query_app.ingest.update
+
+A Windows scheduled task runs it every afternoon (scripts/daily_update.sh,
+installed by scripts/schedule_update.sh). Each run:
+1. downloads the current season once: each season type's player and team logs
+   (two requests each, so at most 8);
+2. loads them into each database (unchanged rows are skipped, so a run with
+   nothing new changes nothing, and a missed day is caught up by the next run);
+3. refreshes player details (new players and their birth dates), and re-checks
+   today's share of the season's birth dates (player_details.recheck_birth_dates);
+4. runs the data-quality checks.
+Nothing is loaded anywhere unless every download worked, and a problem with one
+season type leaves the data as it was.
+
+It's quiet on a normal day. If something needs a person (a download or load
+failed, Neon couldn't be reached, or the quality checks found something not already
+explained), it shows a Windows notification (nba_query_app.notify) and exits with
+status 1. The local database is optional: if it isn't running (Docker stopped),
+it's skipped with a note, not an alert.
+"""
+
+import argparse
+import os
+import time
+import traceback
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from functools import cache
+from typing import Any
+
+import psycopg
+
+from nba_query_app.db.target import LOCAL, NEON
+from nba_query_app.ingest.backfill import FetchedSeason, fetch_season, jobs, load_season
+from nba_query_app.ingest.fetch import (
+    SEASON_TYPES,
+    fetch_league_game_log,
+    fetch_player_index,
+    fetch_player_info,
+)
+from nba_query_app.ingest.player_details import recheck_birth_dates, refresh_player_details
+from nba_query_app.notify import windows_notification
+from nba_query_app.quality import report, run_checks
+from nba_query_app.seasons import nba_today, season_for_date
+from nba_query_app.terminal import line_buffered_stdout
+
+LOG_FILE = "logs/daily-update.log"  # in the project folder; written by daily_update.sh
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str  # "Neon" or "local", for the log and the notification
+    url: str
+    required: bool  # if it can't be reached: an alert (Neon), or skipped (local)
+
+
+@dataclass
+class UpdateResult:
+    season: str
+    problems: list[str] = field(default_factory=list)  # each needs a person; empty is good
+    notes: list[str] = field(default_factory=list)  # worth a line in the log, no more
+
+
+def check_quality(conn: psycopg.Connection, season: str, log: Callable[[str], None]) -> int:
+    """Run the data-quality checks and log the report; returns the unexplained count."""
+    return report(run_checks(conn, season), log=log)
+
+
+def targets_from_env(include_local: bool = True) -> list[Target]:
+    """Neon always (the live site), then the local database if its setting exists."""
+    neon = os.environ.get(NEON)
+    if not neon:
+        raise SystemExit(f"{NEON} isn't set: add it to .env (see .env.example)")
+    targets = [Target("Neon", neon, required=True)]
+    local = os.environ.get(LOCAL)
+    if include_local and local:
+        targets.append(Target("local", local, required=False))
+    return targets
+
+
+def run_update(
+    targets: Sequence[Target],
+    today: date,
+    *,
+    fetch: Callable[[str, str, str], dict[str, Any]] = fetch_league_game_log,
+    fetch_index: Callable[[], dict[str, Any]] = fetch_player_index,
+    fetch_info: Callable[[int], dict[str, Any] | None] = fetch_player_info,
+    connect: Callable[..., psycopg.Connection] = psycopg.connect,
+    quality: Callable[[psycopg.Connection, str, Callable[[str], None]], int] = check_quality,
+    pause_seconds: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+    log: Callable[[str], None] = print,
+) -> UpdateResult:
+    """Download the season once, then load and check each target. Never raises for
+    an expected failure: each goes in the result's problems."""
+    season = season_for_date(today)
+    result = UpdateResult(season)
+
+    # 1. Download everything first, so a failure leaves every database as it was.
+    fetched: list[FetchedSeason] = []
+    try:
+        for index, (season_, season_type) in enumerate(jobs([season], SEASON_TYPES)):
+            if index:
+                sleep(pause_seconds)  # be polite to stats.nba.com
+            fetched.append(
+                fetch_season(
+                    season_, season_type, fetch=fetch, pause_seconds=pause_seconds, sleep=sleep
+                )
+            )
+    except Exception as error:  # FetchError, NormalizeError, or anything unexpected
+        result.problems.append(f"Downloading {season} failed: {error}")
+        log(traceback.format_exc())
+        return result
+
+    # Each target looks up the same players: ask NBA.com once for each.
+    index_once = cache(fetch_index)
+    info_once = cache(fetch_info)
+
+    for target in targets:
+        log(f"--- {target.name} ---")
+        try:
+            conn = connect(target.url, connect_timeout=15)
+        except psycopg.OperationalError as error:
+            if target.required:
+                result.problems.append(f"Couldn't connect to {target.name}: {error}")
+            else:
+                result.notes.append(f"{target.name} database not running; skipped.")
+                log(result.notes[-1])
+            continue
+        try:
+            with conn:
+                _update_target(
+                    conn, target, fetched, today, result, index_once, info_once, quality,
+                    pause_seconds, sleep, log,
+                )  # fmt: skip
+        except Exception as error:
+            result.problems.append(f"Updating {target.name} failed: {error}")
+            log(traceback.format_exc())
+    return result
+
+
+def _update_target(
+    conn: psycopg.Connection,
+    target: Target,
+    fetched: list[FetchedSeason],
+    today: date,
+    result: UpdateResult,
+    fetch_index: Callable[[], dict[str, Any]],
+    fetch_info: Callable[[int], dict[str, Any] | None],
+    quality: Callable[[psycopg.Connection, str, Callable[[str], None]], int],
+    pause_seconds: float,
+    sleep: Callable[[float], None],
+    log: Callable[[str], None],
+) -> None:
+    for season in fetched:
+        load_season(conn, season, log=log)
+    refresh_player_details(
+        conn, fetch_index=fetch_index, fetch_info=fetch_info, pause_seconds=pause_seconds,
+        sleep=sleep, log=log,
+    )  # fmt: skip
+    changes = recheck_birth_dates(
+        conn, result.season, today, fetch_info=fetch_info, pause_seconds=pause_seconds,
+        sleep=sleep, log=log,
+    )  # fmt: skip
+    for change in changes:
+        result.notes.append(
+            f"{target.name}: {change.full_name}'s birth date changed, {change.old} to {change.new}."
+        )
+    version, latest = conn.execute("SELECT data_version, latest_game_date FROM nba.meta").fetchone()
+    log(f"{target.name}: data version {version}, latest game {latest}.")
+    found = quality(conn, result.season, log)
+    if found:
+        result.problems.append(
+            f"{target.name}: the data-quality checks found {found} unexplained problem(s)."
+        )
+
+
+def notification_text(result: UpdateResult) -> tuple[str, str]:
+    """The notification's title and message for a run with problems."""
+    title = "NBA data update needs a look"
+    message = " ".join(result.problems) + f" Details: {LOG_FILE} in the project folder."
+    return title, message
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    line_buffered_stdout()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--no-local", action="store_true", help="update Neon only, not the local database"
+    )
+    args = parser.parse_args(argv)
+    started = time.perf_counter()
+    today = nba_today()
+    print(f"Daily update for {season_for_date(today)} (NBA date {today}).")
+    try:
+        result = run_update(targets_from_env(include_local=not args.no_local), today)
+    except SystemExit as error:  # a missing setting
+        result = UpdateResult(season_for_date(today), problems=[str(error)])
+    except Exception as error:  # a bug, not an expected failure: still say so
+        traceback.print_exc()
+        result = UpdateResult(season_for_date(today), problems=[f"The update crashed: {error}"])
+
+    for note in result.notes:
+        print(f"Note: {note}")
+    seconds = time.perf_counter() - started
+    if not result.problems:
+        print(f"Done in {seconds:.0f}s: all good.")
+        return
+    for problem in result.problems:
+        print(f"PROBLEM: {problem}")
+    title, message = notification_text(result)
+    if not windows_notification(title, message):
+        print("(Couldn't show a Windows notification.)")
+    print(f"Finished in {seconds:.0f}s with {len(result.problems)} problem(s).")
+    raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
