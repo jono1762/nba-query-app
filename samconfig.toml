@@ -1,0 +1,13 @@
+# Settings for `sam deploy` (see scripts/deploy.sh, which runs it).
+version = 0.1
+
+[default.global.parameters]
+stack_name = "nba-query-app"
+region = "ap-southeast-2"  # Sydney, next to the Neon database
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"  # the stack creates the Lambda's own role
+resolve_s3 = true  # SAM keeps a bucket for uploading the code
+s3_prefix = "nba-query-app"
+confirm_changeset = false
+fail_on_empty_changeset = false

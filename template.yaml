@@ -1,0 +1,196 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  NBA Query App: the webpage (S3) and the web API (Lambda) behind one CloudFront
+  address. Deployed with scripts/deploy.sh; see docs/PLAN.md step 17.
+
+# How a visitor's request travels:
+#   browser -> CloudFront -> /api/*  -> the Lambda's function URL (CloudFront signs
+#                                      each request; AWS refuses unsigned ones)
+#                         -> anything else -> the S3 bucket with the webpage
+#                                      (private; only CloudFront may read it)
+# Secrets (database URLs, Gemini key, visitor hash key) are not in this file: the
+# Lambda reads them from SSM Parameter Store under /nba-query-app/ on first use.
+
+Parameters:
+  SsmPrefix:
+    Type: String
+    Default: /nba-query-app
+    Description: Where the Lambda finds its secret settings in SSM Parameter Store.
+
+Resources:
+  # ---- The web API ----
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: NBA Query App web API (FastAPI through Mangum)
+      CodeUri: build/lambda/ # made by scripts/build_lambda.sh
+      Handler: nba_query_app.api.lambda_handler.handler
+      Runtime: python3.12
+      Architectures: [arm64] # Graviton: cheaper than x86 beyond the free allowance
+      MemorySize: 1024 # more memory also means more CPU, so faster cold starts
+      # CloudFront waits up to 30 s for the API; a question's AI calls get 25 s.
+      Timeout: 30
+      Environment:
+        Variables:
+          SSM_PARAMETER_PREFIX: !Ref SsmPrefix
+          BEHIND_CLOUDFRONT: "true"
+      LoggingConfig:
+        LogGroup: !Ref ApiLogGroup
+      Policies:
+        - Statement:
+            # Read the secret settings under SsmPrefix, and nothing else. (They're
+            # encrypted with AWS's own key for SSM, which needs no extra permission.)
+            - Effect: Allow
+              Action: ssm:GetParametersByPath
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}
+      FunctionUrlConfig:
+        AuthType: AWS_IAM # only signed requests, i.e. CloudFront's, get through
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/nba-query-app-api
+      RetentionInDays: 30 # keeps the log store small (and free)
+
+  # CloudFront may call the function URL, and only this distribution.
+  CloudFrontInvokeUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunctionUrl
+      FunctionUrlAuthType: AWS_IAM
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  CloudFrontInvokeFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # ---- The webpage ----
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Statement:
+          - Sid: CloudFrontReadsTheWebpage
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # ---- CloudFront ----
+  # Origin access control: CloudFront signs its requests to each origin.
+  WebOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-web
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ApiOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-api
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # What CloudFront passes on to the API: the JSON body's type and the visitor's IP
+  # address and port. Not the Host header, which must stay the function URL's own.
+  # (x-amz-content-sha256, the body's hash, can't be listed: CloudFront reserves it
+  # and uses the visitor's value itself when it signs the request.)
+  ApiRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub ${AWS::StackName}-api
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers:
+            - Content-Type
+            - CloudFront-Viewer-Address
+        CookiesConfig:
+          CookieBehavior: none
+        QueryStringsConfig:
+          QueryStringBehavior: none
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: NBA Query App
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_All # the only class with Australian edge locations
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOriginAccess.Id
+            S3OriginConfig:
+              OriginAccessIdentity: "" # the older mechanism, not used
+          - Id: api
+            # The function URL is https://<id>.lambda-url.<region>.on.aws/; CloudFront wants the host.
+            DomainName: !Select [2, !Split ["/", !GetAtt ApiFunctionUrl.FunctionUrl]]
+            OriginAccessControlId: !GetAtt ApiOriginAccess.Id
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginReadTimeout: 30
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # managed: CachingOptimized
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # managed: SecurityHeadersPolicy
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # managed: CachingDisabled
+            OriginRequestPolicyId: !Ref ApiRequestPolicy
+            ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # managed: SecurityHeadersPolicy
+
+Outputs:
+  SiteUrl:
+    Description: The website
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Description: For clearing CloudFront's copy of the webpage after an update
+    Value: !Ref Distribution
+  WebBucketName:
+    Description: Where the webpage files go
+    Value: !Ref WebBucket
+  ApiFunctionName:
+    Value: !Ref ApiFunction
+  ApiFunctionUrl:
+    Description: The function URL (refuses anything CloudFront didn't sign)
+    Value: !GetAtt ApiFunctionUrl.FunctionUrl
