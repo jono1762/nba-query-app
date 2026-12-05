@@ -149,6 +149,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 **Roles** (`002_create_roles.sql`) are NOLOGIN groups. Each environment creates its own login users, so no passwords live in migrations.
 - `nba_reader`: SELECT only on `nba`. All LLM-generated SQL must run as a member of this role.
 - `nba_ingest`: read and write rows, but no DDL or TRUNCATE.
+- `nba_api` (`020_app_schema.sql`): read and write rows in the `app` schema (the web API's rate-limit counters and answer cache) and read `nba.meta`, nothing else in `nba`. `nba_reader` has no access to `app`.
 
 Consequences of this setup:
 - `TEMPORARY` is revoked from PUBLIC. No role except the admin can create temp tables, which rules out COPY-into-temp-table loading for `nba_ingest`.

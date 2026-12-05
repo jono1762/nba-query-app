@@ -158,9 +158,13 @@ the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
 - `nba.stat_coverage` and `nba.stat_tracked_since` views: how completely each stat was
   recorded per season, and the season each became fully recorded (at least 98% of rows).
   They drive the AI's refusals and the app's "not recorded in every game" note for early seasons.
+- `app` schema: the web API's own records, `rate_limits` (questions per visitor per
+  hour, and AI-answered questions per day) and `answer_cache` (saved answers, reused
+  until the data or the date changes). Not part of what the AI can query.
 - Roles (permission groups, no passwords):
   - `nba_reader`: read-only. All LLM-written SQL runs as a member of this role.
   - `nba_ingest`: can load data, but not change table structure.
+  - `nba_api`: reads and writes the `app` schema and reads `nba.meta`; nothing else.
 
   Each environment creates its own login users and grants them one of these.
 

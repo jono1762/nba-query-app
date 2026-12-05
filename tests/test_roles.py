@@ -76,3 +76,43 @@ def test_ingest_cannot_change_structure(connect_as: ConnectAs, statement: str) -
     ingest = connect_as("nba_ingest")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         ingest.execute(statement)
+
+
+def test_api_role_keeps_its_own_records(connect_as: ConnectAs) -> None:
+    api = connect_as("nba_api")
+    api.execute("INSERT INTO app.rate_limits VALUES ('ai', now(), 1)")
+    api.execute("UPDATE app.rate_limits SET requests = requests + 1")
+    api.execute(
+        "INSERT INTO app.answer_cache (question_key, data_version, asked_on, response) "
+        "VALUES ('q', 0, current_date, '{}')"
+    )
+    api.execute("DELETE FROM app.answer_cache")
+    assert api.execute("SELECT data_version FROM nba.meta").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM nba.players",
+        "UPDATE nba.meta SET data_version = 999",
+        "INSERT INTO nba.teams VALUES (99, 'XXX', 'Fake Team', '2026-10-20')",
+        "DROP TABLE app.answer_cache",
+        "CREATE TABLE app.hacked (x int)",
+        "TRUNCATE app.rate_limits",
+    ],
+)
+def test_api_role_cannot_touch_the_stats_or_change_structure(
+    connect_as: ConnectAs, statement: str
+) -> None:
+    api = connect_as("nba_api")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        api.execute(statement)
+
+
+@pytest.mark.parametrize(
+    "statement", ["SELECT * FROM app.answer_cache", "SELECT * FROM app.rate_limits"]
+)
+def test_reader_cannot_see_the_app_schema(connect_as: ConnectAs, statement: str) -> None:
+    reader = connect_as("nba_reader")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        reader.execute(statement)
