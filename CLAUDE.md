@@ -48,6 +48,7 @@ uv run --env-file .env python -m nba_query_app.ingest.player_details   # player 
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE]   # load a snapshot into a migrated, empty DB (no FILE: download the latest release)
 uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE]    # write nba-snapshot.zip (git-ignored)
+uv run --env-file .env python -m nba_query_app.db.app_logins   # Neon: (re)create the app's two logins, save their URLs to SSM (needs `aws login`)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
 uv run --env-file .env python -m nba_query_app.api          # webpage + web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 40 questions
@@ -182,6 +183,8 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - `nba_reader`: SELECT only on `nba`. All LLM-generated SQL must run as a member of this role.
 - `nba_ingest`: read and write rows, but no DDL or TRUNCATE.
 - `nba_api` (`020_app_schema.sql`): read and write rows in the `app` schema (the web API's rate-limit counters and answer cache) and read `nba.meta`, nothing else in `nba`. `nba_reader` has no access to `app`.
+
+On Neon, the login users are `nba_app_reader` and `nba_app_api` (the local names too), made by `db/app_logins.py`: each run gives both a new random password (`secrets.token_urlsafe`) and saves their connection strings as SecureString parameters `/nba-query-app/READER_DATABASE_URL` and `/nba-query-app/API_DATABASE_URL`, plus `/nba-query-app/VISITOR_HASH_KEY` if missing. Values reach the `aws` command through a temporary file in a private folder (the CLI won't read `--cli-input-json` from stdin), never a command line, and nothing prints them. `GEMINI_API_KEY` is added by hand. Tests pass their own login names, since logins are server-wide and would otherwise reset the local ones' passwords.
 
 Consequences of this setup:
 - `TEMPORARY` is revoked from PUBLIC. No role except the admin can create temp tables, which rules out COPY-into-temp-table loading for `nba_ingest`.

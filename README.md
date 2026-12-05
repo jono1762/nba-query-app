@@ -88,7 +88,12 @@ rows are skipped.
 The same commands work on Neon, the hosted database the live site uses: set
 `NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.
 `backfill --from 2026-27 --neon`. A new Neon database is set up with `migrate --neon`
-then `snapshot restore --neon`.
+then `snapshot restore --neon`. Then `python -m nba_query_app.db.app_logins` creates
+the web app's two logins on it (read-only for the AI's SQL, and the API's own), with
+random passwords it saves straight to AWS SSM Parameter Store, where the live site
+reads them; nothing prints them. It also saves a random `VISITOR_HASH_KEY` there.
+The Gemini key goes into Parameter Store by hand, as `/nba-query-app/GEMINI_API_KEY`
+(type SecureString).
 
 ```bash
 uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27  # just the current season
