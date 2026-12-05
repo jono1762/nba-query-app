@@ -8,7 +8,13 @@ import psycopg
 import pytest
 from conftest import NbaData
 
-from nba_query_app.llm.client import LlmQuotaError, LlmReply, Usage
+from nba_query_app.llm.client import (
+    LlmError,
+    LlmQuotaError,
+    LlmReply,
+    LlmUnavailableError,
+    Usage,
+)
 from nba_query_app.query.ask import (
     MAX_QUESTION_LENGTH,
     QUESTION_SECONDS,
@@ -204,6 +210,24 @@ def test_ai_unreachable_on_the_second_call_keeps_the_rows(reader: psycopg.Connec
     assert answer.failure == "ai_unavailable"
     assert answer.rows == [("Luka Doncic", 73)]
     assert answer.llm_calls == 1
+
+
+def test_a_blocked_or_cut_off_reply_is_an_ai_reply_failure(reader: psycopg.Connection) -> None:
+    # Asking again would get the same, so it isn't reported as the AI being busy.
+    first = answerer(FakeLlm(LlmError("stopped early (SAFETY)")), reader).ask("q?")
+    second = answerer(
+        FakeLlm(sql_reply(TOP_SCORER), LlmError("stopped early (MAX_TOKENS)")), reader
+    ).ask("q?")
+
+    assert (first.status, first.failure) == ("failed", "ai_reply")
+    assert "SAFETY" in first.text
+    assert (second.failure, second.rows) == ("ai_reply", [("Luka Doncic", 73)])
+
+
+def test_an_overloaded_ai_is_unavailable(reader: psycopg.Connection) -> None:
+    answer = answerer(FakeLlm(LlmUnavailableError("HTTP 503")), reader).ask("q?")
+
+    assert answer.failure == "ai_unavailable"
 
 
 @pytest.mark.parametrize("question", ["", "   ", "x" * (MAX_QUESTION_LENGTH + 1)])

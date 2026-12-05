@@ -35,7 +35,15 @@ from typing import Any, Literal, Protocol
 
 import psycopg
 
-from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
+from nba_query_app.llm.client import (
+    NO_USAGE,
+    LlmClient,
+    LlmError,
+    LlmQuotaError,
+    LlmReply,
+    LlmUnavailableError,
+    Usage,
+)
 from nba_query_app.llm.prices import cost_usd
 from nba_query_app.names import strip_accents
 from nba_query_app.query.grounding import unsupported_figures
@@ -73,8 +81,10 @@ NAME_SEARCH = re.compile(r"full_name\s+I?LIKE\s+'%((?:[^'%]|'')+)%'", re.IGNOREC
 
 Status = Literal["answered", "refused", "failed"]
 # Why a question failed, so callers can react (the web API picks its HTTP status):
-# the question itself (empty or too long), the AI unreachable or out of allowance,
-# the AI's reply not in the agreed shape, or the query refused or failing.
+# the question itself (empty or too long), the AI unreachable or out of allowance
+# (worth trying again soon), the AI's reply unusable (not in the agreed shape,
+# blocked, cut off, or the request refused: trying again won't help), or the query
+# refused or failing.
 Failure = Literal["question", "ai_unavailable", "ai_reply", "query"]
 
 
@@ -167,9 +177,8 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish(
-                    "failed", f"The AI couldn't be reached: {error}", failure="ai_unavailable"
-                )
+                text, failure = _llm_failure("The AI couldn't be reached", error)
+                return finish("failed", text, failure=failure)
 
             reply = _parse_sql_reply(calls[-1].text)
             if reply is None:
@@ -221,12 +230,8 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish(
-                    "failed",
-                    f"The AI couldn't phrase the answer: {error}",
-                    failure="ai_unavailable",
-                    **found,
-                )
+                text, failure = _llm_failure("The AI couldn't phrase the answer", error)
+                return finish("failed", text, failure=failure, **found)
             text = calls[-1].text.strip()
             invented = unsupported_figures(text, [shown])
             if not invented:
@@ -300,6 +305,17 @@ def log_usage(answer: Answer, models: list[str]) -> None:
             }
         )
     )
+
+
+def _llm_failure(unavailable: str, error: LlmError) -> tuple[str, Failure]:
+    """(text, failure) for an AI call that failed (`unavailable` begins the text when
+    it's worth trying again). Unreachable or out of allowance is
+    "ai_unavailable", worth trying again in a minute; anything else (a blocked or
+    cut-off reply, a request Gemini refused) is "ai_reply", since asking again would
+    get the same."""
+    if isinstance(error, LlmUnavailableError | LlmQuotaError):
+        return f"{unavailable}: {error}", "ai_unavailable"
+    return f"The AI's reply couldn't be used: {error}", "ai_reply"
 
 
 def _parse_sql_reply(text: str) -> tuple[bool, str, str] | None:

@@ -28,7 +28,7 @@ from nba_query_app.api.app import (
     add_webpage,
     create_app,
 )
-from nba_query_app.llm.client import LlmUnavailableError
+from nba_query_app.llm.client import LlmError, LlmUnavailableError
 
 TODAY = date(2026, 11, 23)
 MakeClient = Callable[..., TestClient]
@@ -186,6 +186,17 @@ def test_ai_unavailable_is_503_with_retry_after(make_client: MakeClient) -> None
     assert response.status_code == 503
     assert response.json()["text"] == FAILED_TEXT["ai_unavailable"]
     assert response.headers["Retry-After"] == str(AI_RETRY_SECONDS)
+
+
+def test_a_blocked_ai_reply_is_200_without_retry_after(make_client: MakeClient) -> None:
+    # Trying again in a minute wouldn't help, so it's not "the AI is busy".
+    llm = FakeLlm(LlmError("fake-model stopped early (SAFETY)"))
+
+    response = ask(make_client(llm), "Top scorer?")
+
+    assert response.status_code == 200
+    assert response.json()["text"] == FAILED_TEXT["ai_reply"]
+    assert "Retry-After" not in response.headers
 
 
 @pytest.mark.parametrize("question", ["", "   ", "x" * 501])
