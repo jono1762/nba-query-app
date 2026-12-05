@@ -9,13 +9,13 @@ KNOWN_EXCEPTIONS with the reason, so the report stays quiet and anything new
 stands out.
 
 Usage:
-    uv run --env-file .env python -m nba_query_app.quality
+    uv run --env-file .env python -m nba_query_app.quality [--neon]
 
 The backfill runs these checks automatically at the end. The exit code is 1 if
 anything not in KNOWN_EXCEPTIONS was found, so a scheduled job can notice.
 """
 
-import os
+import argparse
 import re
 import sys
 from collections.abc import Callable
@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import psycopg
 
+from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.ingest.normalize import (
     OVERTIME_TEAM_MINUTES,
     REGULATION_TEAM_MINUTES,
@@ -670,9 +671,12 @@ def report(results: list[CheckResult], log: Callable[[str], None] = print, limit
     return total
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     line_buffered_stdout()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    parser = argparse.ArgumentParser(description="Report data-quality problems.")
+    add_neon_option(parser)
+    args = parser.parse_args(argv)
+    with psycopg.connect(admin_url(args.neon)) as conn:
         found = report(run_checks(conn, season_for_date(nba_today())))
     sys.exit(1 if found else 0)
 

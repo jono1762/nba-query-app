@@ -84,3 +84,10 @@ def test_config_reads_ssm_then_the_environment(monkeypatch) -> None:
 def test_handler_is_ready_to_import_without_settings() -> None:
     # Lambda imports the module before any request; settings are read on the first.
     assert callable(lambda_handler.handler)
+
+
+def test_the_apps_info_lines_reach_the_lambda_log() -> None:
+    import logging
+
+    assert logging.getLogger("nba_query_app.usage").isEnabledFor(logging.INFO)
+    assert logging.getLogger("nba_query_app.api").isEnabledFor(logging.INFO)

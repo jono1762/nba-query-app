@@ -9,7 +9,7 @@ A portfolio project, focused on the backend. Users ask NBA player-stat questions
 Built so far:
 - project skeleton and CI
 - `nba` schema and database roles
-- stats.nba.com downloader, normalizer, loader and backfill CLI. The local DB holds 1946-47 to now: regular season, NBA Cup final, play-in and playoffs, about 1.49M player rows, 147K team rows and 286 MB. NBA Cup games are tagged with their round.
+- stats.nba.com downloader, normalizer, loader and backfill CLI. The local DB holds 1946-47 to now: regular season, NBA Cup final, play-in and playoffs, about 1.49M player rows, 147K team rows and 333 MB (the same on Neon). NBA Cup games are tagged with their round.
 - team box scores (final score and team totals) from the team-level log
 - playoff rounds and series (`games.playoff_round*` columns, `nba.playoff_series` view)
 - player details (`nba.player_details`: position, height, weight, birth date, college, country, draft)
@@ -22,15 +22,16 @@ Built so far:
 - web API (FastAPI): `POST /api/ask` and `GET /api/info`, with per-visitor and daily limits and saved answers
 - webpage (`web/`, plain HTML/CSS/JS), served next to the API when run locally
 - data snapshots (`db/snapshot.py`): export every nba row to one zip, restore it into a new database (downloading the latest GitHub release by default)
+- AWS deploy (`template.yaml`, `scripts/deploy.sh`): webpage in S3 and the API on Lambda behind CloudFront, data on Neon, all in Sydney
 
 Not built yet:
-- AWS deploy
+- automatic deploys (step 18) and the scheduled daily update (step 19)
 
 The phased plan, with decisions, trade-offs and a progress table, is in `docs/PLAN.md`. Update its progress table and any changed decisions in the same branch as the work.
 
 ## Commands
 
-Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login); the web API also reads `API_DATABASE_URL` (its own login, for limits and saved answers) and `VISITOR_HASH_KEY` (the secret key for hashing visitors' IPs). `--env-file .env` provides them all (copy it from `.env.example`).
+Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login); the web API also reads `API_DATABASE_URL` (its own login, for limits and saved answers) and `VISITOR_HASH_KEY` (the secret key for hashing visitors' IPs). `NEON_DATABASE_URL` is Neon's owner login (direct, not the pooler): the data commands (migrate, snapshot, backfill, player_details, quality) use it instead of `DATABASE_URL` with `--neon` (`db/target.py`). `--env-file .env` provides them all (copy it from `.env.example`).
 
 ```bash
 uv sync                                                # create .venv, install deps
@@ -48,9 +49,17 @@ uv run --env-file .env python -m nba_query_app.ingest.player_details   # player 
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE]   # load a snapshot into a migrated, empty DB (no FILE: download the latest release)
 uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE]    # write nba-snapshot.zip (git-ignored)
+uv run --env-file .env python -m nba_query_app.db.app_logins   # Neon: (re)create the app's two logins, save their URLs to SSM (needs `aws login`)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
 uv run --env-file .env python -m nba_query_app.api          # webpage + web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 40 questions
+```
+
+Add `--neon` to `migrate`, `snapshot`, `backfill`, `player_details` or `quality` to work on Neon (the hosted database) instead of the local one.
+
+```bash
+scripts/deploy.sh [--preview]   # build the Lambda package, sam deploy, upload web/, clear CloudFront's copy (needs `aws login`)
+aws logs tail /aws/lambda/nba-query-app-api --since 1h   # the live API's logs
 ```
 
 The backfill makes real requests to stats.nba.com (about 340 for the full history, two per season and season type, roughly 10 minutes). Run it only when data is actually needed.
@@ -150,6 +159,12 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - **On AWS Lambda** (`api/lambda_handler.py`): `handler = Mangum(app, lifespan="off")`. Mangum turns the Lambda event (from the function URL, payload format 2.0, the same shape as API Gateway's HTTP API) into an ordinary request for the FastAPI app. CloudFront reaches the function URL with origin access control: it signs each request and AWS refuses unsigned ones, so only CloudFront can call it, which is why `CloudFront-Viewer-Address` can be trusted there. A signed POST needs the body's SHA-256 in `x-amz-content-sha256`, which the webpage sends. No API Gateway (its free allowance ends after 12 months), so a request's time limit is CloudFront's 30 s wait for the API, above `QUESTION_SECONDS`.
 - Lambda settings: plain ones (`BEHIND_CLOUDFRONT`, the limits) are environment variables in the SAM template; secrets (`READER_DATABASE_URL`, `API_DATABASE_URL`, `VISITOR_HASH_KEY`, `GEMINI_API_KEY`) are SecureString parameters in SSM Parameter Store under `SSM_PARAMETER_PREFIX`, which `config_from_aws` loads into the environment (variables already set win) on a new instance's first request, then `ApiConfig.from_env` as locally. `boto3` comes with Lambda's Python runtime, so it isn't a project dependency; tests pass a fake SSM client. Mangum's "no current event loop" DeprecationWarning is filtered in pytest (harmless: it makes a loop when there isn't one).
 
+**AWS** (`template.yaml`, SAM; `samconfig.toml`: stack `nba-query-app`, `ap-southeast-2`). CloudFront sends `/api/*` to the Lambda's function URL (`AuthType: AWS_IAM`, with an origin access control of type `lambda`, plus two `AWS::Lambda::Permission`s for `cloudfront.amazonaws.com`, `InvokeFunctionUrl` and `InvokeFunction`, scoped to the distribution) and everything else to a private S3 bucket (origin access control of type `s3`, bucket policy scoped to the distribution). `/api/*` is uncached (managed CachingDisabled) with a custom origin request policy passing only `Content-Type` and `CloudFront-Viewer-Address`: never `Host` (the function URL needs its own), and `x-amz-content-sha256` can't be listed (CloudFront reserves it; the first deploy failed on that) but is used for signing anyway. `PriceClass_All`, since only it has Australian edges. The Lambda: Python 3.12 on arm64, 1024 MB, 30 s timeout, `SSM_PARAMETER_PREFIX` and `BEHIND_CLOUDFRONT` set, `ssm:GetParametersByPath` on the prefix only (the AWS-managed SSM key needs no KMS permission), logs in `/aws/lambda/nba-query-app-api` kept 30 days.
+- `scripts/build_lambda.sh` makes `build/lambda/` (git-ignored): `uv export --prune nba-api` (the web API never imports it, and it brings pandas and numpy), then `uv pip install --target` with `--python-platform aarch64-manylinux_2_28` (Amazon Linux 2023's glibc 2.34; psycopg-binary has no manylinux2014 aarch64 wheel), plus `src/nba_query_app`. About 33 MB. There's no `sam build`: `sam deploy` zips `CodeUri` itself.
+- `scripts/deploy.sh`: build, `sam deploy` (`--preview` stops at the change set), `aws s3 sync web/ --delete`, then a CloudFront invalidation of `/*`. A stack whose first creation fails ends in `ROLLBACK_COMPLETE` and must be deleted (`aws cloudformation delete-stack`) before deploying again; `aws cloudformation wait stack-rollback-complete` doesn't notice that state.
+- `lambda_handler.py` sets the `nba_query_app` loggers to INFO, since Lambda's root logger passes only warnings by default and the request and usage lines would otherwise be lost.
+- Checked on the first deploy (2026-12-05): a direct call to the function URL gets 403; a POST without the hash is refused; three requests with different forged `CloudFront-Viewer-Address` values were all counted as one visitor (CloudFront overwrites it); cold start about 2.2 s of Lambda init, 5.8 s for the first request (SSM, Neon, instructions); warm `/api/info` about 0.2 s; a new question about 9 s.
+
 **Webpage** (`web/`: `index.html`, `style.css`, `app.js`, `favicon.svg`; no framework, no build step). It calls `/api/info` for "Games up to <date>" and `POST /api/ask` (relative URLs, so it works wherever the API is on the same address, as CloudFront will arrange). In the footer, a note that questions go to Gemini and Google may use them to improve its products (so no personal information). Example questions are buttons in `index.html`, ten chosen to show different things (live season, playoffs, the NBA Cup final, a team, player details, ages, a single game, a nickname, a comparison, an honest refusal); each was tried on the real app, and all but the college one are accuracy-test questions (the Warriors one asks for the record rather than the wins). They're in a two-column grid (one column on phones), so keep the count even. `?q=` in the URL asks that question on load and is then removed from the address, so a refresh doesn't ask again; asking doesn't put the question in the address.
 - Tab history: answers and refusals (not failures or limits) go into `sessionStorage` (`HISTORY_KEY`, latest `HISTORY_MAX` = 20, one per question ignoring case), listed as "Asked in this tab". Each new answer, and each click on the list, does `history.pushState({id})` with the same address, and `popstate` shows that entry from storage, so Back and Forward step through answers with no request; the first page has no state, so going back to it clears the answer. Refresh starts with no answer shown but keeps the list. A new tab has its own (empty) history. Clear empties the list, the answer and the question box; Back and Forward then find no saved answers and show a blank page.
 - Everything from the API is inserted with `textContent`, never as HTML; `test_webpage_inserts_text_never_html` fails on `innerHTML` and friends.
@@ -181,6 +196,8 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - `nba_ingest`: read and write rows, but no DDL or TRUNCATE.
 - `nba_api` (`020_app_schema.sql`): read and write rows in the `app` schema (the web API's rate-limit counters and answer cache) and read `nba.meta`, nothing else in `nba`. `nba_reader` has no access to `app`.
 
+On Neon, the login users are `nba_app_reader` and `nba_app_api` (the local names too), made by `db/app_logins.py`: each run gives both a new random password (`secrets.token_urlsafe`) and saves their connection strings as SecureString parameters `/nba-query-app/READER_DATABASE_URL` and `/nba-query-app/API_DATABASE_URL`, plus `/nba-query-app/VISITOR_HASH_KEY` if missing. Values reach the `aws` command through a temporary file in a private folder (the CLI won't read `--cli-input-json` from stdin), never a command line, and nothing prints them. `GEMINI_API_KEY` is added by hand. Tests pass their own login names, since logins are server-wide and would otherwise reset the local ones' passwords.
+
 Consequences of this setup:
 - `TEMPORARY` is revoked from PUBLIC. No role except the admin can create temp tables, which rules out COPY-into-temp-table loading for `nba_ingest`.
 - `ALTER ROLE … SET` (e.g. `statement_timeout`) isn't inherited through group membership. Set it on the login user or per transaction.
@@ -195,7 +212,7 @@ Consequences of this setup:
 ## Constraints to keep in mind
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
-- **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
+- **Two databases with the same data:** the local Docker one (`DATABASE_URL`) and Neon in Sydney (`NEON_DATABASE_URL`, `--neon`), which the live site will use. Neon was set up from the snapshot on 2026-12-05 (Postgres 18; about 333 MB of the free plan's storage). Its compute sleeps after 5 minutes idle.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.

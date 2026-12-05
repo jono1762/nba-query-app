@@ -11,12 +11,12 @@ fetches about 5,200 players (about 2 hours); after that, only players new to the
 database. Rerunning after an interruption resumes where it stopped.
 
 Usage:
-    uv run --env-file .env python -m nba_query_app.ingest.player_details
+    uv run --env-file .env python -m nba_query_app.ingest.player_details [--neon]
 
 The backfill also runs this at the end, so the daily update picks up new players.
 """
 
-import os
+import argparse
 import time
 from collections.abc import Callable
 from dataclasses import astuple, dataclass, fields
@@ -26,6 +26,7 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.ingest.fetch import fetch_player_index, fetch_player_info
 from nba_query_app.terminal import line_buffered_stdout
 
@@ -211,10 +212,13 @@ def refresh_player_details(
     return RefreshResult(changed, len(todo), found, placeholders)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     line_buffered_stdout()
+    parser = argparse.ArgumentParser(description="Load player details and birth dates.")
+    add_neon_option(parser)
+    args = parser.parse_args(argv)
     started = time.perf_counter()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with psycopg.connect(admin_url(args.neon)) as conn:
         result = refresh_player_details(conn)
     print(
         f"Done in {time.perf_counter() - started:.0f}s: {result.details_changed} detail rows "

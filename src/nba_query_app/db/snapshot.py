@@ -6,13 +6,13 @@ and holds no NBA data yet, which is how a new local database or Neon gets the
 full history in about a minute, without downloading 80 seasons from stats.nba.com.
 After restoring, `backfill --from <current season>` tops up the newest games.
 
-    uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE]
-    uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE]
+    uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE] [--neon]
+    uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE] [--neon]
 
-Both use DATABASE_URL (the admin login). Nothing but Python is needed: no
-pg_dump or pg_restore. `restore` without a FILE downloads the latest published
-snapshot (LATEST_URL): each data release on GitHub carries one, always named
-nba-snapshot.zip, which is also what `export` writes by default.
+Both use DATABASE_URL (the admin login), or NEON_DATABASE_URL with --neon. Nothing
+but Python is needed: no pg_dump or pg_restore. `restore` without a FILE downloads
+the latest published snapshot (LATEST_URL): each data release on GitHub carries
+one, always named nba-snapshot.zip, which is also what `export` writes by default.
 
 Inside the zip: one CSV per table (with a header row, compressed), and
 manifest.json saying which migration the data was taken at, the data version, the
@@ -24,7 +24,6 @@ manifest. nba.meta itself isn't a CSV: migration 001 creates its single row.
 
 import argparse
 import json
-import os
 import sys
 import tempfile
 import zipfile
@@ -38,6 +37,7 @@ import psycopg
 import requests
 from psycopg import sql
 
+from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.seasons import season_for_date
 from nba_query_app.terminal import line_buffered_stdout
 
@@ -200,11 +200,13 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     restore = commands.add_parser("restore", help="load a snapshot into a new database")
     restore.add_argument("file", nargs="?", help="default: download the latest published one")
+    add_neon_option(restore)
     export = commands.add_parser("export", help="write the nba tables' rows to a zip file")
     export.add_argument("file", nargs="?", default=FILE_NAME, help=f"default: {FILE_NAME}")
+    add_neon_option(export)
     args = parser.parse_args(argv)
 
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with psycopg.connect(admin_url(args.neon)) as conn:
         if args.command == "export":
             path = Path(args.file)
             info = export_snapshot(conn, path)
@@ -225,9 +227,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Restored: {_summary(info)}")
     if info.latest_game_date:
         season = season_for_date(date.fromisoformat(info.latest_game_date))
+        neon = " --neon" if args.neon else ""
         print(
             "Next, add the games since then (from a home connection): uv run --env-file .env "
-            f"python -m nba_query_app.ingest.backfill --from {season}"
+            f"python -m nba_query_app.ingest.backfill --from {season}{neon}"
         )
     return 0
 

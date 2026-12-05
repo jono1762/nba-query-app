@@ -4,8 +4,12 @@ Ask questions about NBA player stats in plain English. An LLM turns the question
 into SQL, the SQL is safety-checked and run against a Postgres database of real
 NBA data, and the answer comes from the query results.
 
+**Try it: https://d26a3381d7eiyo.cloudfront.net** (each visitor can ask 10 questions
+an hour).
+
 Status: works end to end on your own machine, in the browser or from the command
-line (steps 1-16 of `docs/PLAN.md`). AWS hosting is next.
+line, and on AWS (steps 1-17 of `docs/PLAN.md`). Automatic deploys and the daily
+data update are next.
 
 ## Getting started
 
@@ -84,6 +88,16 @@ so they don't touch your data.
 
 A whole season is two requests (player and team logs). Reruns are safe: unchanged
 rows are skipped.
+
+The same commands work on Neon, the hosted database the live site uses: set
+`NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.
+`backfill --from 2026-27 --neon`. A new Neon database is set up with `migrate --neon`
+then `snapshot restore --neon`. Then `python -m nba_query_app.db.app_logins` creates
+the web app's two logins on it (read-only for the AI's SQL, and the API's own), with
+random passwords it saves straight to AWS SSM Parameter Store, where the live site
+reads them; nothing prints them. It also saves a random `VISITOR_HASH_KEY` there.
+The Gemini key goes into Parameter Store by hand, as `/nba-query-app/GEMINI_API_KEY`
+(type SecureString).
 
 ```bash
 uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27  # just the current season
@@ -253,6 +267,40 @@ the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
 
   Each environment creates its own login users and grants them one of these.
 
+## Deploying to AWS
+
+The live site runs in AWS's Sydney region: the webpage in a private S3 bucket and
+the web API on Lambda, both behind one CloudFront address, with the data on Neon.
+`template.yaml` describes every AWS piece (SAM, "infrastructure as code").
+
+One-time setup, besides the AWS and Neon accounts:
+1. `aws login --remote --region ap-southeast-2` (run it in your own terminal: it
+   asks you to paste a code). The `aws` and `sam` commands use that sign-in.
+2. Neon: set `NEON_DATABASE_URL` in `.env`, then run `migrate --neon`,
+   `snapshot restore --neon` and `db.app_logins` (see "Keeping the data up to
+   date"), and add the Gemini key to Parameter Store as `/nba-query-app/GEMINI_API_KEY`.
+
+Then, to deploy (the first time, or after any change):
+
+```bash
+scripts/deploy.sh --preview   # show what would change, change nothing
+scripts/deploy.sh             # build the Lambda package, deploy, upload the webpage
+```
+
+It prints the site's address. A first deploy takes about 10 minutes (mostly
+CloudFront); later ones under a minute. The Lambda's logs (one line per request,
+and one per question with its tokens and cost) are in CloudWatch:
+
+```bash
+aws logs tail /aws/lambda/nba-query-app-api --since 1h --follow
+```
+
+Costs: Lambda, CloudFront, CloudWatch Logs, SSM Parameter Store and the key that
+encrypts the secrets all stay within AWS's always-free allowances at this site's
+traffic; S3 holds a few megabytes (fractions of a cent a month). There's no API
+Gateway (it's free for 12 months only): CloudFront calls the Lambda's own address,
+signing each request, and AWS refuses any request it didn't sign.
+
 ## Project layout
 
 ```
@@ -269,6 +317,8 @@ src/nba_query_app/   application code (db/: migrations runner and data snapshots
                      ask.py: ask a question from the command line,
                      accuracy.py, accuracy_cases.py: the accuracy test)
 web/                 the webpage (HTML, CSS, JavaScript; no framework)
+template.yaml        every AWS piece (SAM); samconfig.toml: deploy settings
+scripts/             build_lambda.sh (the Lambda package), deploy.sh
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests
 docs/ARCHITECTURE.md how it works: a question's path, the safety layers, the data

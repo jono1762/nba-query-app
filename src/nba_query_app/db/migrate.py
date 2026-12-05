@@ -6,14 +6,15 @@ failing file leaves the database unchanged. Applied files are recorded in the
 `public.schema_migrations` table and skipped on later runs.
 
 Usage:
-    uv run --env-file .env python -m nba_query_app.db.migrate
+    uv run --env-file .env python -m nba_query_app.db.migrate [--neon]
 """
 
-import os
+import argparse
 from pathlib import Path
 
 import psycopg
 
+from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.terminal import line_buffered_stdout
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "migrations"
@@ -48,10 +49,12 @@ def apply_migrations(conn: psycopg.Connection, directory: Path = MIGRATIONS_DIR)
     return newly_applied
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     line_buffered_stdout()
-    database_url = os.environ["DATABASE_URL"]
-    with psycopg.connect(database_url, autocommit=True) as conn:
+    parser = argparse.ArgumentParser(description="Apply the database migrations.")
+    add_neon_option(parser)
+    args = parser.parse_args(argv)
+    with psycopg.connect(admin_url(args.neon), autocommit=True) as conn:
         newly_applied = apply_migrations(conn)
     if newly_applied:
         for name in newly_applied:

@@ -14,6 +14,8 @@ __pycache__/
 
 # AWS SAM build output
 .aws-sam/
+# Lambda package built by scripts/build_lambda.sh
+build/
 
 # Local data / spike output
 spikes/output/
