@@ -116,6 +116,25 @@ def test_second_call_gets_only_the_question_sql_and_rows(reader: psycopg.Connect
     assert "TABLE nba" not in second["prompt"]
 
 
+def test_the_recording_note_follows_the_first_calls_note(
+    reader: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = []
+
+    def fake_note(conn: psycopg.Connection, sql: str, result: object, partly: object) -> str:
+        seen.append((sql, partly))
+        return "Steals were recorded from 1970-71."
+
+    monkeypatch.setattr("nba_query_app.query.ask.recording_note", fake_note)
+    llm = FakeLlm(sql_reply(TOP_SCORER, reason="Assuming Luka Doncic."), "answer")
+
+    answerer(llm, reader).ask("Who scored the most?")
+
+    assert seen == [(TOP_SCORER, {})]  # the test data has no partly recorded stats
+    note = "Query note: Assuming Luka Doncic. Steals were recorded from 1970-71."
+    assert note in llm.calls[1]["prompt"]
+
+
 def test_refused_question_makes_one_call(reader: psycopg.Connection) -> None:
     llm = FakeLlm(sql_reply("", answerable=False, reason="Awards aren't in the data."))
 

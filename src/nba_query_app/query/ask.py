@@ -11,7 +11,9 @@ used). `TwoStepAnswerer` is the base strategy (see docs/PLAN.md step 12):
    a database error, a timeout), or a name it searched for matches no player
    (likely a misspelling: "Alan Iversen"), it goes back to the AI once with the
    reason, and the corrected query is run instead.
-4. AI call 2 phrases the answer from the result rows only. The code checks that
+4. If the rows count a stat that wasn't recorded in every game they cover (Magic
+   Johnson's career steals), the code adds a note saying so (recorded.py).
+5. AI call 2 phrases the answer from the result rows only. The code checks that
    every figure in it comes from what it was shown (grounding.py); if not, it gets
    one retry, then the user gets a plain message and the rows instead.
 
@@ -48,6 +50,7 @@ from nba_query_app.query.prompt import (
     sql_instructions,
     sql_request,
 )
+from nba_query_app.query.recorded import PartlyRecorded, partly_recorded_stats, recording_note
 from nba_query_app.query.run import QueryResult, QueryTimeoutError, run_query
 from nba_query_app.query.safety import UnsafeSqlError
 from nba_query_app.seasons import nba_today, season_for_date
@@ -106,6 +109,7 @@ class TwoStepAnswerer:
         self._conn = conn
         self._today = today
         self._instructions: str | None = None  # read from the database on first use
+        self._partly: PartlyRecorded | None = None  # likewise
 
     def ask(self, question: str) -> Answer:
         started = time.perf_counter()
@@ -186,9 +190,14 @@ class TwoStepAnswerer:
             "rows": result.rows,
             "truncated": result.truncated,
         }
+        if self._partly is None:
+            self._partly = partly_recorded_stats(self._conn)
+        note = " ".join(
+            filter(None, [reason, recording_note(self._conn, sql, result, self._partly)])
+        )
         # The answer may only use figures from what it was shown (grounding.py): the
         # question, SQL, note and rows. One retry if it doesn't, then a plain message.
-        prompt = answer_request(question, sql, result, note=reason)
+        prompt = answer_request(question, sql, result, note=note)
         for attempt in range(2):
             try:
                 calls.append(

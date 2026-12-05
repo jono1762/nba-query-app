@@ -145,8 +145,9 @@ def test_no_player_matched_names_the_searches() -> None:
     assert "no player's name contains 'Alan Iversen', 'Dybanza'" in reason
 
 
-def test_partly_recorded_stats_are_totalled_from_the_games_with_a_caveat() -> None:
+def test_partly_recorded_stats_are_totalled_from_the_games_and_the_app_adds_the_note() -> None:
     instructions = sql_instructions("SCHEMA")
     assert "total it from nba.player_game_stats joined to nba.games" in instructions
     assert "keeping the season_type filter" in instructions
-    assert "wasn't fully recorded" in ANSWER_INSTRUCTIONS
+    assert "the app adds that\n  note itself" in instructions
+    assert "wasn't recorded in every game counted" in ANSWER_INSTRUCTIONS

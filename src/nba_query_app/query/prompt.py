@@ -15,7 +15,8 @@ names up in our own code first (see spikes/FINDINGS.md).
 The reply follows SQL_REPLY_SCHEMA: {answerable, reason, sql}.
 
 Phrasing the answer (ANSWER_INSTRUCTIONS + answer_request): the question, the SQL,
-the first call's note (its `reason`, e.g. "Assuming LeBron James") and the result
+the first call's note (its `reason`, e.g. "Assuming LeBron James", plus the code's
+note when a stat wasn't recorded in every game counted, recorded.py) and the result
 rows, nothing else. The model is told to use only those rows, so
 the answer can't fill gaps from its own memory.
 """
@@ -113,10 +114,8 @@ How to answer common questions:
   drop those seasons. When the seasons asked about include any before a stat's
   "fully from" season, total it from nba.player_game_stats joined to nba.games
   instead, keeping the season_type filter (that counts every game where it was
-  recorded), and start reason with what was counted, e.g. "Blocks were recorded
-  from 1973-74, and not in every game until 1983-84". Only then: a player whose
-  seasons all come after "fully from" (Nikola Jokic, a rookie this season) gets
-  neither the caveat nor the change of table.
+  recorded). Don't mention how a stat was recorded in reason: the app adds that
+  note itself when it applies.
 - A player's wins and losses: count his rows in nba.player_game_stats (one per game
   he played) by won. nba.playoff_series has one row per series, for who beat whom;
   never use it to count a player's games or wins.
@@ -165,7 +164,6 @@ GROUP BY player_id, full_name
 ORDER BY points DESC NULLS LAST LIMIT 10
 
 Question: How many career blocks did Kareem Abdul-Jabbar have?
-(reason: Blocks were recorded from 1973-74, and not in every game until 1983-84)
 SELECT p.full_name, sum(s.blk) AS blocks
 FROM nba.player_game_stats s JOIN nba.games g USING (game_id)
   JOIN nba.players p USING (player_id)
@@ -196,9 +194,9 @@ question; the user also sees the rows and the SQL.
   with that player's figures and say you assumed him, then name the next two or
   three players in the rows briefly, so the user can ask again if they meant
   someone else.
-- If the note says a stat wasn't fully recorded in the seasons counted ("Blocks
-  were recorded from 1973-74…"), say so after the figure, so the total isn't
-  mistaken for a complete one.
+- If the note says a stat wasn't recorded in every game counted ("Blocks were
+  recorded from 1973-74…"), say so after the figure, so the total isn't mistaken
+  for a complete one.
 - Write numbers as people do: 38,387 points, 29.7 points per game, 39.7%.
 """
 
@@ -298,7 +296,8 @@ def no_player_matched(names: list[str]) -> str:
 
 
 def answer_request(question: str, sql: str, result: QueryResult, note: str = "") -> str:
-    """`note` is the SQL call's `reason`, which says when it assumed which player."""
+    """`note` is the SQL call's `reason` (e.g. which player it assumed), plus the recording
+    note from recorded.py when there is one."""
     shown = result.rows[:ANSWER_MAX_ROWS]
     more = len(result.rows) - len(shown)
     lines = [f"Question: {question}", "", "SQL:", sql]

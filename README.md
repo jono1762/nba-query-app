@@ -95,7 +95,7 @@ the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
   rows. A total is NULL unless the stat was recorded in every one of the player's games.
 - `nba.stat_coverage` and `nba.stat_tracked_since` views: how completely each stat was
   recorded per season, and the season each became fully recorded (at least 98% of rows).
-  They drive the AI's refuse-or-caveat rules for early seasons.
+  They drive the AI's refusals and the app's "not recorded in every game" note for early seasons.
 - Roles (permission groups, no passwords):
   - `nba_reader`: read-only. All LLM-written SQL runs as a member of this role.
   - `nba_ingest`: can load data, but not change table structure.
@@ -109,7 +109,7 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
                      query/: SQL safety checker, read-only query runner, the AI's
-                     instructions and the question-answering flow,
+                     instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,
                      cost estimates,
                      ask.py: ask a question from the command line,
