@@ -34,19 +34,25 @@ docker compose exec db psql -U nba -c \
 The database lives in Docker and runs only while its container is up: after a
 restart, start Docker Desktop and run `docker compose up -d` again. The data is kept.
 
-**2. Load the NBA data.** From a home internet connection: stats.nba.com blocks
-cloud servers.
+**2. Load the NBA data.** First the published snapshot: every game from 1946-47 to
+the day it was made, with player details, downloaded from this repository's latest
+GitHub release (about 26 MB) and loaded in about a minute:
 
 ```bash
-uv run --env-file .env python -m nba_query_app.ingest.backfill
+uv run --env-file .env python -m nba_query_app.db.snapshot restore
 ```
 
-The games from 1946-47 to today take about 10 minutes. Then it fetches player
-details, which take about 2 hours the first time (birth dates need one request per
-player). Questions work as soon as the games are in; only age questions need the
-birth dates. If you stop it during player details, carry on later with
-`python -m nba_query_app.ingest.player_details` (with the same `uv run --env-file .env`
-in front), which picks up where it stopped.
+It ends by printing the command that adds the games played since, from
+stats.nba.com, such as:
+
+```bash
+uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27
+```
+
+That takes a minute or two and needs a home internet connection (stats.nba.com
+blocks cloud servers). If it fails, everything up to the snapshot's date is still
+there; run it again later. To build all the data from stats.nba.com yourself
+instead, see "Rebuilding the data from scratch" below.
 
 **3. Get a Gemini API key.** Sign in at [Google AI Studio](https://aistudio.google.com),
 choose **Get API key**, then **Create API key**, and paste it into `.env` after
@@ -90,6 +96,35 @@ The backfill ends by refreshing player details (after the first time, only new
 players are looked up), then prints the data-quality report. The report flags
 impossible or suspicious data (e.g. a team whose player minutes don't add up) for a
 person to look at; it never blocks a load.
+
+## Rebuilding the data from scratch
+
+To build the whole history from stats.nba.com instead of the snapshot, run the
+backfill on a migrated, empty database, from a home internet connection:
+
+```bash
+uv run --env-file .env python -m nba_query_app.ingest.backfill
+```
+
+The games from 1946-47 to today take about 10 minutes. Then it fetches player
+details, which take about 2 hours the first time (birth dates need one request per
+player). Questions work as soon as the games are in; only age questions need the
+birth dates. If you stop it during player details, carry on later with
+`python -m nba_query_app.ingest.player_details` (with the same `uv run --env-file .env`
+in front), which picks up where it stopped.
+
+**Publishing a new snapshot** (for maintainers): export the database to
+`nba-snapshot.zip` (git-ignored), then attach it to a new GitHub release, which
+becomes the "latest" that `restore` downloads:
+
+```bash
+uv run --env-file .env python -m nba_query_app.db.snapshot export
+gh release create data-2026-12-04 nba-snapshot.zip --title "NBA data up to 2026-12-04"
+```
+
+The snapshot holds rows only, never table definitions (those come from the
+migrations), plus `manifest.json` saying which migration it was taken at. `restore`
+refuses a database without that migration, or one that already has NBA data.
 
 ## Looking at the database yourself
 
@@ -221,7 +256,7 @@ the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
 ## Project layout
 
 ```
-src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data loading,
+src/nba_query_app/   application code (db/: migrations runner and data snapshots, ingest/: NBA data loading,
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
                      terminal.py: command-line output that never lags behind,

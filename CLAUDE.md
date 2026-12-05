@@ -21,6 +21,7 @@ Built so far:
 - accuracy test: questions with hand-checked SQL, scored against the real app
 - web API (FastAPI): `POST /api/ask` and `GET /api/info`, with per-visitor and daily limits and saved answers
 - webpage (`web/`, plain HTML/CSS/JS), served next to the API when run locally
+- data snapshots (`db/snapshot.py`): export every nba row to one zip, restore it into a new database (downloading the latest GitHub release by default)
 
 Not built yet:
 - AWS deploy
@@ -45,6 +46,8 @@ uv run --env-file .env pytest tests/test_load.py::test_corrected_stat_is_updated
 uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] [--season-type regular|cup-final|play-in|playoffs|all]
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
+uv run --env-file .env python -m nba_query_app.db.snapshot restore [FILE]   # load a snapshot into a migrated, empty DB (no FILE: download the latest release)
+uv run --env-file .env python -m nba_query_app.db.snapshot export [FILE]    # write nba-snapshot.zip (git-ignored)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
 uv run --env-file .env python -m nba_query_app.api          # webpage + web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 40 questions
@@ -168,6 +171,8 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 - With `json_schema`, Gemini's structured output forces the reply into that JSON shape. Temperature is 0.
 - Errors: `LlmQuotaError` (429, free allowance used up), `LlmUnavailableError` (overloaded, timed out or unreachable; worth retrying), otherwise `LlmError` (including a blocked reply or one cut off before `STOP`). A call's `timeout` caps its seconds (the client's own default is 20 s).
 - Retries and a backup model: `resilient.FallbackLlm(clients)` tries each model in turn, twice round with a 1 s pause: on `LlmUnavailableError` the next one, on `LlmQuotaError` that model is skipped from then on (each has its own allowance), anything else is raised. Each try gets at most 8 s, and none starts with under 2 s of the caller's `timeout` left. `gemini.gemini_from_env()` builds it: `GEMINI_MODEL`, then `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`; `none` for no backup). The CLI uses it. Overloads are usually per model, so the backup often replies when the main one doesn't.
+
+**Snapshots** (`db/snapshot.py`). A zip of every row of the nba tables (`TABLES`: all but `meta`, parents first), one CSV per table with a header, plus `manifest.json` (format, the latest migration applied, `data_version`, `latest_game_date`, each table's columns and row count). Rows only, never table definitions, so the migrations stay the one source of the schema; plain Python with psycopg's COPY, so no `pg_dump`/`pg_restore` is needed. `export_snapshot` reads in one REPEATABLE READ, READ ONLY transaction. `restore_snapshot` refuses a database without the snapshot's migration or with any NBA rows, loads every table in one transaction (`HEADER MATCH` checks the columns), checks each row count, then sets `nba.meta` from the manifest (migration 001 creates its row, so it isn't a CSV). The CLI's `restore` with no file downloads `LATEST_URL` (the `nba-snapshot.zip` attached to the newest GitHub release, so every data release names its file that) and ends by printing the backfill command to top up from the snapshot's season. A new nba table must be added to `TABLES`; a test compares it with the database.
 
 **Migrations.** Numbered plain-SQL files in `migrations/`, applied by `db/migrate.py`. Each file runs in its own transaction and is recorded in `public.schema_migrations`. Never edit an applied migration; add a new numbered file. Column `COMMENT`s are deliberate: they're meant to be fed to the LLM as schema documentation, so keep them accurate and plain.
 

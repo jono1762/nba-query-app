@@ -125,6 +125,11 @@ code's, not the AI's.
 - **Data-quality checks** (`quality.py`) report impossible values, totals that
   don't add up, and mismatches with well-known official figures (Kareem's 38,387
   points), with known exceptions listed and explained.
+- **Snapshots** (`db/snapshot.py`): every row in one 26 MB zip, published as a
+  GitHub release. A new database (local or Neon) restores it in about a minute, then
+  the backfill adds the games since, so setting up never depends on downloading 80
+  seasons from stats.nba.com. A full rebuild from stats.nba.com reproduced the
+  database row for row.
 
 ## Key decisions
 

@@ -18,6 +18,7 @@ __pycache__/
 # Local data / spike output
 spikes/output/
 *.dump
+nba-snapshot*.zip
 
 # Editors / OS
 .vscode/
