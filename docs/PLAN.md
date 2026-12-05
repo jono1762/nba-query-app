@@ -231,7 +231,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 **19. Daily update.** A scheduled task on the home machine, mid-afternoon Perth time (after the last US games have finished), fetches the current season, upserts it, and so retires the saved answers (new data means a new data version). Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
 - Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
-- Give each NBA.com request a hard total time limit. The `requests` timeout only limits each wait for data, so a connection that trickles data can hang a run with no error (it happened once during the rebuild). An unattended update must fail and notify instead.
+- Each NBA.com request has a hard total time limit (done: 120 s per attempt, `ingest/fetch.py`). The `requests` timeout only limits each wait for data, so a connection that trickles data could hang a run with no error. An unattended update must fail and notify instead.
 - Birth dates are looked up once per player, so a later correction on NBA.com never arrives (Jazian Gortman's changed between two lookups on 2026-12-05). Re-check recent players' birth dates now and then.
 
 **20. Polish.** A README with the diagram, accuracy score, cost per question, and an explanation of the safety measures.
