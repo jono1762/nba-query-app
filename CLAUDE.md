@@ -145,7 +145,7 @@ The big picture (a question's path, the safety layers, the data, the key decisio
 
 **Webpage** (`web/`: `index.html`, `style.css`, `app.js`; no framework, no build step). It calls `/api/info` for "Games up to <date>" and `POST /api/ask` (relative URLs, so it works wherever the API is on the same address, as CloudFront will arrange). Example questions are buttons in `index.html` (ones that pass the accuracy test). `?q=` in the URL asks that question on load, and each question updates it, so answers can be shared.
 - Everything from the API is inserted with `textContent`, never as HTML; `test_webpage_inserts_text_never_html` fails on `innerHTML` and friends.
-- Table cells: numbers get thousands separators except columns ending in `id` or `year`; `YYYY-MM-DD` strings show as "Mar 10, 2026" (parsed as a calendar date, no time-zone shift); NULL shows as "—" (not recorded). A `limited` reply's `retry_after` becomes "try again in about N minutes". A request gives up after 40 s (the API's budget is 25 s).
+- Table cells: numbers get thousands separators except columns ending in `id` or `year`; `YYYY-MM-DD` strings show as "Mar 10, 2026" (parsed as a calendar date, no time-zone shift); NULL shows as "—" (not recorded). A `limited` reply's `retry_after` becomes "You can ask again in about N minutes.". A request gives up after 40 s (the API's budget is 25 s).
 - Locally, `api.app.add_webpage` mounts `web/` at `/` (after the API routes). The Lambda app won't: on AWS the page comes from S3 through CloudFront.
 - Nothing tests the page in a browser; `node --check web/app.js` checks its syntax.
 

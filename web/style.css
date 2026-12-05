@@ -8,6 +8,7 @@
   --border: #e2dfd8;
   --accent: #b9480f;        /* basketball orange, dark enough for white text */
   --accent-hover: #9c3c0b;
+  --on-accent: #ffffff;
   --accent-soft: #fbeee6;
   --warn-bg: #fdf6e3;
   --warn-border: #e9d49a;
@@ -27,6 +28,7 @@
     --border: #3a3834;
     --accent: #e0702f;
     --accent-hover: #ec8547;
+    --on-accent: #1c1b19;     /* dark text: white on this lighter orange is too faint */
     --accent-soft: #3a2518;
     --warn-bg: #2f2915;
     --warn-border: #6b5a24;
@@ -96,7 +98,7 @@ button {
 #ask-button {
   padding: 12px 22px;
   font-weight: 600;
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent);
   border: none;
   border-radius: var(--radius);
@@ -150,7 +152,7 @@ button:focus-visible, a:focus-visible {
 }
 
 .result {
-  margin: 32px 0 0;
+  margin: 24px 0 0;
   padding: 20px;
   background: var(--surface);
   border: 1px solid var(--border);

@@ -64,7 +64,7 @@ async function ask(question) {
     const seconds = Math.round((Date.now() - started) / 1000);
     working.textContent = `Working on it… ${seconds} s (usually 5 to 15)`;
   }, 1000);
-  show("working", working);
+  show("busy", working);
 
   try {
     const reply = await post(question);
@@ -115,10 +115,10 @@ function showReply(question, reply) {
     const p = element("p", "answer");
     if (label) p.append(element("span", "label", label));
     p.append(reply.text);
-    if (reply.status === "limited" && reply.retry_after) {
-      p.append(` (${waitText(reply.retry_after)})`);
-    }
     parts.push(p);
+    if (reply.status === "limited" && reply.retry_after) {
+      parts.push(element("p", "meta", waitText(reply.retry_after)));
+    }
   }
 
   if (reply.columns && reply.columns.length) {
@@ -150,8 +150,8 @@ function table(columns, rows) {
   const body = rows.map((row) => {
     const tr = element("tr");
     row.forEach((value, i) => {
-      const cls = value === null ? "missing" : numeric[i] ? "number" : null;
-      tr.append(element("td", cls, formatValue(value, columns[i])));
+      const cls = [numeric[i] ? "number" : "", value === null ? "missing" : ""].join(" ").trim();
+      tr.append(element("td", cls || null, formatValue(value, columns[i])));
     });
     return tr;
   });
@@ -184,9 +184,9 @@ function formatDate(iso) {
 }
 
 function waitText(seconds) {
-  if (seconds < 90) return "try again in about a minute";
-  if (seconds < 5400) return `try again in about ${Math.round(seconds / 60)} minutes`;
-  return `try again in about ${Math.round(seconds / 3600)} hours`;
+  if (seconds < 90) return "You can ask again in about a minute.";
+  if (seconds < 5400) return `You can ask again in about ${Math.round(seconds / 60)} minutes.`;
+  return `You can ask again in about ${Math.round(seconds / 3600)} hours.`;
 }
 
 function show(status, ...children) {

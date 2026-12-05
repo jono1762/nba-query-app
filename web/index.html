@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NBA Stats in Plain English</title>
   <meta name="description" content="Ask NBA stat questions in plain English. Answers come from a database query over every official game since 1946-47.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏀</text></svg>">
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
@@ -30,6 +31,8 @@
       Dates are US dates.
     </p>
 
+    <section id="result" class="result" aria-live="polite" hidden></section>
+
     <section class="examples" aria-labelledby="examples-heading">
       <h2 id="examples-heading">Try one</h2>
       <ul>
@@ -41,8 +44,6 @@
         <li><button type="button" class="example">Which team did Kobe Bryant score 81 points against?</button></li>
       </ul>
     </section>
-
-    <section id="result" class="result" aria-live="polite" hidden></section>
   </main>
 
   <footer>
