@@ -178,6 +178,7 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,
                      cost estimates,
+                     api/: the web API's per-visitor and daily limits and saved answers,
                      ask.py: ask a question from the command line,
                      accuracy.py, accuracy_cases.py: the accuracy test)
 migrations/          database schema changes (numbered SQL files)
