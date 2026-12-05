@@ -34,7 +34,7 @@ Decisions:
 | 11 | SQL safety checker | Done |
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
-| 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
+| 14 | Accuracy test | Done: 40 questions with hand-checked SQL; 40/40 (33/39 on the first run), see `spikes/FINDINGS.md` |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
 | 16 | Webpage | Done: `web/`, served locally with the API |
 | 17 | Neon setup and first AWS deploy | Next |
@@ -194,6 +194,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Note which kinds of question fail (wrong table, misread stat, multi-step logic), since that decides what to improve: the instructions and examples, or an agent loop (see step 12).
 - It runs only when triggered by hand, to save the free AI allowance.
 - Result (2026-12-05): 33/39 on the first run. The failures were wrong queries, each fixed by a rule (empty values sorted first, a player's wins counted from the wrong table, the regular-season filter left out, a stat asked about before it existed) plus the recording note moved into code. Then 39/39. No agent loop needed for now. Details in `spikes/FINDINGS.md`.
+- Later the same day, the NBA Cup final question was added (40 questions), and the model began leaving the regular-season filter out of Michael Jordan's points by opponent again, even without the new rule. One more line fixed it (the box-score tables have no season_type, so always join nba.games); then 40/40.
 
 **15. Web API.** The `/api/ask` endpoint with rate limiting, caching, and clear error messages. Its tests use a fake AI.
 - Decided (2026-12-05): FastAPI, with `POST /api/ask` and `GET /api/info` (newest game and season, for the webpage's "data up to").

@@ -659,8 +659,30 @@ What failed in run 1, by cause:
   rows has games lacking the stat before it was fully recorded, within the seasons
   asked about. Magic Johnson and Moses Malone still get it; Jokic doesn't.
 
-Caveats on the score: the fixes were made after seeing these questions, so 39/39
+Later the same day, after the NBA Cup final was found unanswerable (see
+`docs/PLAN.md` step 16), a 40th question was added for it:
+
+| Run | Score | Rows right | Change before it |
+|---|---|---|---|
+| 4 | 39/40 | 39/40 | rules: a game's teams and winner from `team_game_stats` (neutral sites have no home or away), and the NBA Cup champion |
+| 5 | 40/40 | 40/40 | rule: the box-score tables have no season_type, so always join `nba.games` |
+
+- **The Cup final now passes:** the query finds the winner (Milwaukee) in the team
+  rows, where before it looked through `home_team_id`/`away_team_id`, both NULL at
+  a neutral site.
+- **Michael Jordan's points by opponent failed again (run 4),** with the same
+  mistake run 1 had: no season_type filter, so the playoffs counted and Cleveland
+  came out ahead of Milwaukee. It failed three times in a row, and also with the
+  new rules taken out, so it wasn't caused by them: the same model answered it
+  right in run 3. The query took `opponent_team_id` from `player_game_stats` and
+  never joined `nba.games`, the only table with season_type. Saying so in the
+  instructions fixed it (passed twice alone, then in run 5). The lesson: a model
+  can drift between days, so the score is a snapshot, and rules work best when
+  they name the trap (here, a table that lacks the column) rather than just the goal.
+- Run 5: 74 AI calls, $0.08 at paid rates, median 3.8 s and slowest 12.3 s a question.
+
+Caveats on the score: the fixes were made after seeing these questions, so 40/40
 overstates how a new question would do (run 1's 33/39 is the fairer first look);
 each score is one run of a model that varies a little between runs; and multi-step
-questions are only 5 of the 39. No agent loop is needed for now: every failure was
+questions are only 5 of the 40. No agent loop is needed for now: every failure was
 a wrong query that a rule fixed, not a question needing more than one query.

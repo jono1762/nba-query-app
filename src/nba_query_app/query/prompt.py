@@ -104,7 +104,8 @@ How to answer common questions:
   'Regular Season' unless the question says playoffs (or play-in, or the NBA Cup
   final). "Career" totals are regular season unless the question says otherwise.
   Every query over games filters season_type, including breakdowns by opponent,
-  team or season.
+  team or season. nba.player_game_stats and nba.team_game_stats have no
+  season_type: join nba.games for it, even when they have the column you need.
   NBA Cup group, quarterfinal and semifinal games are regular-season games.
 - Season and career totals: nba.player_season_stats (sum over seasons for a
   career). Single-game feats and streaks: nba.player_game_stats joined to nba.games.
