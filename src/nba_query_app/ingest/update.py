@@ -3,8 +3,8 @@ database) and, if it's running, the local database too.
 
     uv run --env-file .env python -m nba_query_app.ingest.update
 
-A Windows scheduled task runs it every afternoon (scripts/daily_update.sh,
-installed by scripts/schedule_update.sh). Each run:
+A Windows scheduled task runs it every afternoon and whenever you sign in to Windows
+(scripts/daily_update.sh, installed by scripts/schedule_update.sh). Each run:
 1. downloads the current season once: each season type's player and team logs
    (two requests each, so at most 8);
 2. loads them into each database (unchanged rows are skipped, so a run with
@@ -18,8 +18,12 @@ season type leaves the data as it was.
 It's quiet on a normal day. If something needs a person (a download or load
 failed, Neon couldn't be reached, or the quality checks found something not already
 explained), it shows a Windows notification (nba_query_app.notify) and exits with
-status 1. The local database is optional: if it isn't running (Docker stopped),
-it's skipped with a note, not an alert.
+status 1. With --retry-later, problems that may clear up by themselves (NBA.com or
+Neon not answering) don't notify: it exits with status 75 instead, and
+daily_update.sh tries once more an hour later, which notifies if it fails again.
+
+The local database is optional: if it isn't running (Docker stopped), it's
+skipped with a note, not an alert.
 """
 
 import argparse
@@ -38,6 +42,7 @@ from nba_query_app.db.target import LOCAL, NEON
 from nba_query_app.ingest.backfill import FetchedSeason, fetch_season, jobs, load_season
 from nba_query_app.ingest.fetch import (
     SEASON_TYPES,
+    FetchError,
     fetch_league_game_log,
     fetch_player_index,
     fetch_player_info,
@@ -49,6 +54,9 @@ from nba_query_app.seasons import nba_today, season_for_date
 from nba_query_app.terminal import line_buffered_stdout
 
 LOG_FILE = "logs/daily-update.log"  # in the project folder; written by daily_update.sh
+# The exit status for "only temporary problems, not notified": daily_update.sh tries
+# again later (75 is the usual code for "temporary failure, try again").
+TRY_AGAIN_LATER = 75
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,8 @@ class Target:
 class UpdateResult:
     season: str
     problems: list[str] = field(default_factory=list)  # each needs a person; empty is good
+    # The ones that may well clear up by themselves (NBA.com or Neon not answering).
+    temporary: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # worth a line in the log, no more
 
 
@@ -113,6 +123,8 @@ def run_update(
             )
     except Exception as error:  # FetchError, NormalizeError, or anything unexpected
         result.problems.append(f"Downloading {season} failed: {error}")
+        if isinstance(error, FetchError):  # not a NormalizeError: retrying won't fix data
+            result.temporary.append(result.problems[-1])
         log(traceback.format_exc())
         return result
 
@@ -127,6 +139,7 @@ def run_update(
         except psycopg.OperationalError as error:
             if target.required:
                 result.problems.append(f"Couldn't connect to {target.name}: {error}")
+                result.temporary.append(result.problems[-1])
             else:
                 result.notes.append(f"{target.name} database not running; skipped.")
                 log(result.notes[-1])
@@ -179,6 +192,11 @@ def _update_target(
         )
 
 
+def only_temporary(result: UpdateResult) -> bool:
+    """Whether every problem may clear up by itself, so it's worth one more try."""
+    return bool(result.problems) and len(result.temporary) == len(result.problems)
+
+
 def notification_text(result: UpdateResult) -> tuple[str, str]:
     """The notification's title and message for a run with problems."""
     title = "NBA data update needs a look"
@@ -191,6 +209,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "--no-local", action="store_true", help="update Neon only, not the local database"
+    )
+    parser.add_argument(
+        "--retry-later",
+        action="store_true",
+        help=f"if every problem is temporary (NBA.com or Neon not answering), don't notify: "
+        f"exit with status {TRY_AGAIN_LATER} so the caller can try again later",
     )
     args = parser.parse_args(argv)
     started = time.perf_counter()
@@ -212,6 +236,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     for problem in result.problems:
         print(f"PROBLEM: {problem}")
+    if args.retry_later and only_temporary(result):
+        print(f"Finished in {seconds:.0f}s; only temporary problems, so not notifying yet.")
+        raise SystemExit(TRY_AGAIN_LATER)
     title, message = notification_text(result)
     if not windows_notification(title, message):
         print("(Couldn't show a Windows notification.)")

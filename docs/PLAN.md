@@ -40,7 +40,7 @@ Decisions:
 | 16 | Webpage | Done: `web/`, served locally with the API |
 | 17 | Neon setup and first AWS deploy | Done: live on AWS (Sydney), data on Neon, snapshots published |
 | 18 | Automatic deploys | Done: every merge to `main` deploys from GitHub Actions (OIDC, no stored keys) |
-| 19 | Daily update | Done: a Windows scheduled task at 4 pm Perth time; Windows notification only when something needs a person |
+| 19 | Daily update | Done: a Windows scheduled task at 4 pm Perth time and at sign-in; Windows notification only when something needs a person |
 | 20 | Polish | |
 
 ---
@@ -230,6 +230,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **19. Daily update.** A scheduled task on the home machine, mid-afternoon Perth time (after the last US games have finished), fetches the current season, upserts it, and so retires the saved answers (new data means a new data version). Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - Done (2026-12-05): `python -m nba_query_app.ingest.update` downloads the current season once (8 requests) and loads it into Neon and, if Docker is running, the local database, then adds new players' details, re-checks birth dates and runs the quality report; about a minute. A Windows scheduled task (`scripts/schedule_update.sh`) runs it daily at 4 pm, hidden, as the signed-in user, and catches up after a missed time; output goes to `logs/daily-update.log`. Tested end to end: started from Task Scheduler (result 0, both databases updated, nothing unexplained), and with `uv` missing (the fallback notification arrived). Decided: a Windows notification rather than email or a GitHub issue (no accounts or passwords, and nothing posted publicly); the update only runs while the PC is on, so someone is usually there to see it.
+- Since it only runs while the PC is on (stats.nba.com was confirmed to ignore AWS, see above), it also runs 5 minutes after each Windows sign-in, so the data catches up whenever the PC is in use, and a temporary failure (NBA.com or Neon not answering) gets one more try an hour later before it notifies (decided 2026-12-05). The fully hands-off alternative, for later if wanted: the same script on a small always-on device at home (e.g. a Raspberry Pi), since the requests must come from a home connection; paid proxies were ruled out (cost, and a grey area).
 - **A notification only when something needs a person** (done: a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
 - Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
 - Each NBA.com request has a hard total time limit (done: 120 s per attempt, `ingest/fetch.py`). The `requests` timeout only limits each wait for data, so a connection that trickles data could hang a run with no error. An unattended update must fail and notify instead.

@@ -9,8 +9,17 @@ import psycopg
 import pytest
 
 from nba_query_app.db.migrate import apply_migrations
+from nba_query_app.ingest import update as update_module
 from nba_query_app.ingest.fetch import FetchError
-from nba_query_app.ingest.update import Target, notification_text, run_update, targets_from_env
+from nba_query_app.ingest.update import (
+    TRY_AGAIN_LATER,
+    Target,
+    UpdateResult,
+    notification_text,
+    only_temporary,
+    run_update,
+    targets_from_env,
+)
 from nba_query_app.notify import notification_script, windows_notification
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,6 +170,63 @@ def test_targets_are_neon_then_local(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NEON_DATABASE_URL")
     with pytest.raises(SystemExit, match="NEON_DATABASE_URL isn't set"):
         targets_from_env()
+
+
+# --- Trying again later --------------------------------------------------------------
+
+
+def test_nba_or_neon_not_answering_is_temporary(migrated_url: str) -> None:
+    download = update([Target("Neon", migrated_url, True)], FakeNba(fail_on="Playoffs"))
+    neon = update([Target("Neon", UNREACHABLE, True)], FakeNba())
+
+    assert only_temporary(download) and only_temporary(neon)
+
+
+def test_bad_data_or_quality_problems_are_not_temporary(migrated_url: str) -> None:
+    def bad_data(season, season_type, level):
+        return {"resultSets": [{"headers": ["GAME_ID"], "rowSet": [["x"]]}]}
+
+    nba = FakeNba()
+    nba.log = bad_data  # a response normalize rejects: retrying won't change it
+    quality = update(
+        [Target("Neon", migrated_url, True)], FakeNba(), quality=lambda conn, season, log: 1
+    )
+
+    assert not only_temporary(update([Target("Neon", migrated_url, True)], nba))
+    assert not only_temporary(quality)
+    assert not only_temporary(UpdateResult("2026-27"))  # no problems: nothing to retry
+
+
+def run_main(monkeypatch, result: UpdateResult, *args: str) -> tuple[int, list]:
+    """Run the command with run_update replaced; returns (exit status, notifications)."""
+    shown: list = []
+    monkeypatch.setenv("NEON_DATABASE_URL", "postgresql://neon")
+    monkeypatch.setattr(update_module, "run_update", lambda targets, today: result)
+    monkeypatch.setattr(
+        update_module, "windows_notification", lambda title, message: shown.append(title) or True
+    )
+    try:
+        update_module.main(list(args))
+    except SystemExit as exit_:
+        return exit_.code, shown
+    return 0, shown
+
+
+def test_retry_later_holds_back_the_notification_for_temporary_problems(monkeypatch) -> None:
+    temporary = UpdateResult("2026-27", problems=["Couldn't connect to Neon: x"])
+    temporary.temporary = list(temporary.problems)
+
+    assert run_main(monkeypatch, temporary, "--retry-later") == (TRY_AGAIN_LATER, [])
+    # Without it (the retry an hour later), the same problem notifies.
+    assert run_main(monkeypatch, temporary) == (1, ["NBA data update needs a look"])
+
+
+def test_retry_later_still_notifies_at_once_for_other_problems(monkeypatch) -> None:
+    mixed = UpdateResult("2026-27", problems=["Couldn't connect to Neon: x", "Neon: quality"])
+    mixed.temporary = mixed.problems[:1]
+
+    assert run_main(monkeypatch, mixed, "--retry-later") == (1, ["NBA data update needs a look"])
+    assert run_main(monkeypatch, UpdateResult("2026-27"), "--retry-later") == (0, [])
 
 
 # --- Notifications --------------------------------------------------------------------

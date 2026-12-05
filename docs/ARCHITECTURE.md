@@ -134,12 +134,12 @@ code's, not the AI's.
   the backfill adds the games since, so setting up never depends on downloading 80
   seasons from stats.nba.com. A full rebuild from stats.nba.com reproduced the
   database row for row.
-- **Daily update** (`ingest/update.py`): every afternoon a Windows scheduled task on
-  a home PC downloads the current season once and loads it into Neon (and the local
+- **Daily update** (`ingest/update.py`): every afternoon and at each sign-in, a
+  Windows scheduled task on a home PC downloads the current season once and loads it into Neon (and the local
   database), adds new players, re-checks a thirtieth of the season's birth dates and
   runs the quality checks. Nothing is loaded unless every download worked. It's
   silent on a normal day and shows a Windows notification when something needs a
-  person. New data raises the data version, so saved answers renew themselves.
+  person (after one retry an hour later, if NBA.com or Neon wasn't answering). New data raises the data version, so saved answers renew themselves.
 
 ## Key decisions
 

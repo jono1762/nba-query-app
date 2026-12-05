@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Create (or replace) the Windows scheduled task that runs scripts/daily_update.sh
-# every day at 4 pm Windows time, after the last US games have finished (in Perth;
-# elsewhere, pick a time a few hours after the last game ends in New York). If the
-# PC is off or asleep then, it runs as soon as it's back. It runs as you, only
-# while you're signed in to Windows (so its notifications can show), and in the
-# background with no console window (conhost --headless).
+# Create (or replace) the Windows scheduled task that runs scripts/daily_update.sh:
+# - every day at 4 pm Windows time, after the last US games have finished (in Perth;
+#   elsewhere, pick a time a few hours after the last game ends in New York); if the
+#   PC is off or asleep then, it runs as soon as it's back;
+# - and 5 minutes after you sign in to Windows (time for the network and Docker to
+#   start), so the data catches up whenever the PC is on. Extra runs are harmless:
+#   unchanged rows are skipped. A run already going stops another from starting.
+# It runs as you, only while you're signed in (so its notifications can show), and
+# in the background with no console window (conhost --headless). The time limit
+# (3 hours) leaves room for the update's retry an hour after a temporary failure.
 #
 # Run it from WSL (Linux inside Windows), in the project folder:
 #   scripts/schedule_update.sh            # create or replace the task
@@ -34,10 +38,13 @@ commands=$(cat <<PS
 \$ProgressPreference = 'SilentlyContinue'  # else it prints progress bars as XML
 \$action = New-ScheduledTaskAction -Execute 'conhost.exe' \`
   -Argument '--headless wsl.exe -d "$distro" -- bash -l "$script"'
-\$trigger = New-ScheduledTaskTrigger -Daily -At '16:00'
+\$daily = New-ScheduledTaskTrigger -Daily -At '16:00'
+\$signIn = New-ScheduledTaskTrigger -AtLogOn -User "\$env:USERDOMAIN\\\$env:USERNAME"
+\$signIn.Delay = 'PT5M'
 \$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries \`
-  -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-Register-ScheduledTask -TaskName '$task' -Action \$action -Trigger \$trigger \`
+  -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3) \`
+  -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName '$task' -Action \$action -Trigger \$daily, \$signIn \`
   -Settings \$settings -Force \`
   -Description 'Downloads the current NBA season and updates the NBA Query App databases (scripts/daily_update.sh in WSL).' | Out-Null
 if (-not (Get-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue)) { exit 1 }
@@ -45,4 +52,4 @@ PS
 )
 powershell.exe -NoProfile -NonInteractive -EncodedCommand \
   "$(printf '%s' "$commands" | iconv -t UTF-16LE | base64 -w0)"
-echo "Scheduled \"$task\": daily at 16:00, or as soon as possible after a missed time."
+echo "Scheduled \"$task\": daily at 16:00 (or as soon as possible after a missed time), and 5 minutes after you sign in to Windows."

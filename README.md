@@ -109,20 +109,24 @@ each day (NBA.com sometimes corrects one), and runs the data-quality report. It'
 quiet on a normal day. If something needs a person (a download or load failed,
 Neon couldn't be reached, or the report found something not already explained), it
 shows a Windows notification and exits with status 1. Nothing is loaded unless
-every download worked.
+every download worked. When run by the schedule, a problem that may clear up by
+itself (NBA.com or Neon not answering) gets one more try an hour later, and only
+notifies if that fails too.
 
 To run it every day (Windows with WSL; stats.nba.com blocks cloud servers, so it
 runs on a home PC):
 
 ```bash
-scripts/schedule_update.sh            # a Windows scheduled task, daily at 4 pm
+scripts/schedule_update.sh            # a Windows scheduled task: 4 pm daily, and at sign-in
 scripts/schedule_update.sh --remove   # delete it
 uv run python -m nba_query_app.notify # check notifications reach you
 ```
 
 The task runs `scripts/daily_update.sh` hidden, as you, while you're signed in to
-Windows. If the PC is off or asleep at 4 pm, it runs as soon as it's back, and a
-day missed is caught up by the next run (each run fetches the whole season). Its
+Windows: daily at 4 pm, and 5 minutes after each sign-in, so the data catches up
+whenever the PC is on. If the PC is off or asleep at 4 pm, it runs as soon as it's
+back, and a day missed is caught up by the next run (each run fetches the whole
+season; extra runs change nothing). Its
 output goes to `logs/daily-update.log` (the last 5,000 lines); Windows' Task
 Scheduler app shows when it last ran and its result. 4 pm in Perth is a few hours
 after the last US games end; elsewhere, change the time in the script.
