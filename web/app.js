@@ -35,9 +35,17 @@ for (const example of document.querySelectorAll(".example")) {
   });
 }
 
+// Clear wipes everything asked in this tab, including what's on screen, so nothing
+// is left for the next person at this computer. Back and Forward then find no saved
+// answers and show a blank page.
 document.getElementById("clear-history").addEventListener("click", () => {
   saveHistory([]);
   renderHistory();
+  history.replaceState(null, "", location.pathname);
+  input.value = "";
+  result.hidden = true;
+  result.replaceChildren();
+  input.focus();
 });
 
 // Back and Forward move between answers seen in this tab. The first page (no

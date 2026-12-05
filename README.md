@@ -144,7 +144,7 @@ example questions, the answer with the results table under it, and the SQL behin
 "Show SQL" toggle. Refusals, limits and errors get a plain message. Questions asked in a browser tab
 are listed under the answer ("Asked in this tab", kept in the browser only, until the
 tab closes): clicking one, or using Back and Forward, shows its answer again without
-asking again. A link like
+asking again. Clear wipes the list and the page. A link like
 `http://127.0.0.1:8000/?q=Who+won+the+1998+NBA+championship` asks that question
 when opened; refreshing the page then starts clean.
 
