@@ -11,16 +11,20 @@ A Windows scheduled task runs it daily (4 pm Perth time) and whenever you sign i
    nothing new changes nothing, and a missed day is caught up by the next run);
 3. refreshes player details (new players and their birth dates), and re-checks
    today's share of the season's birth dates (player_details.recheck_birth_dates);
-4. runs the data-quality checks.
+4. runs the data-quality checks;
+5. after a run with no problems that updated the local database, publishes a new
+   data snapshot on GitHub (db/publish.py) if that database's data changed since
+   the last one published (PUBLISHED_FILE). --no-publish skips it.
 Nothing is loaded anywhere unless every download worked, and a problem with one
 season type leaves the data as it was.
 
 It's quiet on a normal day. If something needs a person (a download or load
-failed, Neon couldn't be reached, or the quality checks found something not already
-explained), it shows a Windows notification (nba_query_app.notify) and exits with
-status 1. With --retry-later, problems that may clear up by themselves (NBA.com or
-Neon not answering) don't notify: it exits with status 75 instead, and
-daily_update.sh tries once more an hour later, which notifies if it fails again.
+failed, Neon couldn't be reached, the quality checks found something not already
+explained, or publishing the snapshot failed), it shows a Windows notification
+(nba_query_app.notify) and exits with status 1. With --retry-later, problems that
+may clear up by themselves (NBA.com or Neon not answering) don't notify: it exits
+with status 75 instead, and daily_update.sh tries once more an hour later, which
+notifies if it fails again.
 
 Scheduled runs update once a day, from 4 pm Perth time (DAILY_TIME), when the
 night's games are finished (about 2 pm Perth), and never before it, even after a
@@ -30,8 +34,8 @@ not (exit NOT_DUE), which daily_update.sh asks first, so the other runs that day
 stop at once. Run by hand, the update always runs.
 
 The local database is optional: if it can't be reached (its container or Docker
-stopped), it's skipped with a note, not an alert. daily_update.sh starts the
-container first when Docker Desktop is running.
+stopped), it's skipped with a note, not an alert, and no snapshot is published
+that day. daily_update.sh starts the container first when Docker Desktop is running.
 """
 
 import argparse
@@ -49,6 +53,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
+from nba_query_app.db.publish import publish_snapshot
 from nba_query_app.db.target import LOCAL, NEON
 from nba_query_app.ingest.backfill import FetchedSeason, fetch_season, jobs, load_season
 from nba_query_app.ingest.fetch import (
@@ -66,6 +71,8 @@ from nba_query_app.terminal import line_buffered_stdout
 
 LOG_FILE = "logs/daily-update.log"  # in the project folder; written by daily_update.sh
 STATE_FILE = Path("logs/last-update.txt")  # when the last update loaded Neon (UTC)
+# The local database's data version when its snapshot was last published.
+PUBLISHED_FILE = Path("logs/last-published.txt")
 # New games are complete by this time each day (keep in step with schedule_update.sh).
 DAILY_TIME = (ZoneInfo("Australia/Perth"), clock(16, 0))
 NOT_DUE = 10  # --is-due's exit status when the last update is still current
@@ -240,6 +247,35 @@ def record_update(now: datetime, state_file: Path | None = None) -> None:
     state_file.write_text(now.astimezone(UTC).isoformat() + "\n")
 
 
+def publish_if_changed(
+    url: str,
+    *,
+    connect: Callable[..., psycopg.Connection] = psycopg.connect,
+    publish: Callable[..., Any] = publish_snapshot,
+    state_file: Path | None = None,
+    log: Callable[[str], None] = print,
+) -> bool:
+    """Publish the snapshot of the database at `url` (the local one) unless its data
+    version is the one last published (PUBLISHED_FILE), so a day with nothing new
+    uploads nothing. Returns whether it published; a failure raises (and isn't
+    recorded, so the next update tries again)."""
+    state_file = state_file or PUBLISHED_FILE
+    with connect(url, connect_timeout=15) as conn:
+        (version,) = conn.execute("SELECT data_version FROM nba.meta").fetchone()
+        conn.rollback()  # the export starts its own transaction
+        try:
+            last = int(state_file.read_text().strip())
+        except (OSError, ValueError):
+            last = None
+        if last == version:
+            log(f"Snapshot: already published at data version {version}.")
+            return False
+        publish(conn, log=log)
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(f"{version}\n")
+    return True
+
+
 def only_temporary(result: UpdateResult) -> bool:
     """Whether every problem may clear up by itself, so it's worth one more try."""
     return bool(result.problems) and len(result.temporary) == len(result.problems)
@@ -270,6 +306,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"only check whether an update is due: exit 0 if so, {NOT_DUE} if the last "
         "one is still current (nothing new can have finished since)",
     )
+    parser.add_argument(
+        "--no-publish",
+        action="store_true",
+        help="don't publish a new data snapshot to GitHub, even if the data changed",
+    )
     args = parser.parse_args(argv)
     if args.is_due:
         now = utc_now()
@@ -286,8 +327,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     started = time.perf_counter()
     today = nba_today()
     print(f"Daily update for {season_for_date(today)} (NBA date {today}).")
+    targets: list[Target] = []
     try:
-        result = run_update(targets_from_env(include_local=not args.no_local), today)
+        targets = targets_from_env(include_local=not args.no_local)
+        result = run_update(targets, today)
     except SystemExit as error:  # a missing setting
         result = UpdateResult(season_for_date(today), problems=[str(error)])
     except Exception as error:  # a bug, not an expected failure: still say so
@@ -296,6 +339,14 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if "Neon" in result.updated:  # the live site's data is current, even if not all is well
         record_update(utc_now())
+    # Only a clean run publishes, from the local copy (see db/publish.py).
+    local = next((t for t in targets if t.name == "local"), None)
+    if not result.problems and local and local.name in result.updated and not args.no_publish:
+        try:
+            publish_if_changed(local.url)
+        except Exception as error:
+            traceback.print_exc()
+            result.problems.append(f"Publishing the data snapshot failed: {error}")
     for note in result.notes:
         print(f"Note: {note}")
     seconds = time.perf_counter() - started

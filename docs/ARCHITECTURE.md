@@ -131,14 +131,15 @@ code's, not the AI's.
   don't add up, and mismatches with well-known official figures (Kareem's 38,387
   points), with known exceptions listed and explained.
 - **Snapshots** (`db/snapshot.py`): every row in one 26 MB zip, published as a
-  GitHub release. A new database (local or Neon) restores it in about a minute, then
+  GitHub release, which the daily update replaces whenever the data changed
+  (`db/publish.py`). A new database (local or Neon) restores it in about a minute, then
   the backfill adds the games since, so setting up never depends on downloading 80
   seasons from stats.nba.com. A full rebuild from stats.nba.com reproduced the
   database row for row.
 - **Daily update** (`ingest/update.py`): every day (4 pm Perth time) and at each sign-in, a
   Windows scheduled task on a home PC downloads the current season once and loads it into Neon (and the local
-  database), adds new players, re-checks a thirtieth of the season's birth dates and
-  runs the quality checks: once a day from 4 pm Perth, never earlier (other runs
+  database), adds new players, re-checks a thirtieth of the season's birth dates,
+  runs the quality checks and, after a clean run, publishes a fresh snapshot: once a day from 4 pm Perth, never earlier (other runs
   stop at once), so a night is never half loaded. Nothing is loaded unless every download worked. It's
   silent on a normal day and shows a Windows notification when something needs a
   person (after one retry an hour later, if NBA.com or Neon wasn't answering). New data raises the data version, so saved answers renew themselves.

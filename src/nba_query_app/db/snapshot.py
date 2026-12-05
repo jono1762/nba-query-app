@@ -11,8 +11,9 @@ After restoring, `backfill --from <current season>` tops up the newest games.
 
 Both use DATABASE_URL (the admin login), or NEON_DATABASE_URL with --neon. Nothing
 but Python is needed: no pg_dump or pg_restore. `restore` without a FILE downloads
-the latest published snapshot (LATEST_URL): each data release on GitHub carries
+the latest published snapshot (LATEST_URL): the data release on GitHub carries
 one, always named nba-snapshot.zip, which is also what `export` writes by default.
+db/publish.py publishes a new one (the daily update runs it when the data changed).
 
 Inside the zip: one CSV per table (with a header row, compressed), and
 manifest.json saying which migration the data was taken at, the data version, the
@@ -54,8 +55,9 @@ TABLES = (
 )
 CHUNK_BYTES = 1 << 20
 FILE_NAME = "nba-snapshot.zip"
+REPO = "jono1762/nba-query-app"  # where snapshots are published (db/publish.py)
 # GitHub redirects this to the file attached to the newest release.
-LATEST_URL = f"https://github.com/jono1762/nba-query-app/releases/latest/download/{FILE_NAME}"
+LATEST_URL = f"https://github.com/{REPO}/releases/latest/download/{FILE_NAME}"
 DOWNLOAD_TIMEOUT_SECONDS = 60
 
 

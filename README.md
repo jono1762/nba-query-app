@@ -208,10 +208,12 @@ uv run --env-file .env python -m nba_query_app.ingest.update   # about a minute
 ```
 
 It also adds new players' details, re-checks a thirtieth of the season's birth dates
-each day (NBA.com sometimes corrects one), and runs the data-quality report. It's
-quiet on a normal day. If something needs a person (a download or load failed,
-Neon couldn't be reached, or the report found something not already explained), it
-shows a Windows notification and exits with status 1. Nothing is loaded unless
+each day (NBA.com sometimes corrects one), and runs the data-quality report. After a
+run with no problems that changed the local database, it publishes a new data
+snapshot (see "Publishing a snapshot" below); `--no-publish` skips that. It's quiet
+on a normal day. If something needs a person (a download or load failed, Neon
+couldn't be reached, the report found something not already explained, or
+publishing failed), it shows a Windows notification and exits with status 1. Nothing is loaded unless
 every download worked. When run by the schedule, a problem that may clear up by
 itself (NBA.com or Neon not answering) gets one more try an hour later, and only
 notifies if that fails too.
@@ -287,13 +289,21 @@ birth dates. If you stop it during player details, carry on later with
 `python -m nba_query_app.ingest.player_details` (with the same `uv run --env-file .env`
 in front), which picks up where it stopped.
 
-**Publishing a new snapshot** (for maintainers): export the database to
-`nba-snapshot.zip` (git-ignored), then attach it to a new GitHub release, which
-becomes the "latest" that `restore` downloads:
+**Publishing a snapshot** (for maintainers). The daily update does this by itself
+after a clean run, whenever the local database's data changed since the last one
+published (kept in `logs/last-published.txt`): it exports the local database, not
+Neon's (an export reads about 300 MB, and Neon's free plan allows 5 GB of data
+transfer a month, past which it pauses the database), and
+creates a GitHub release named after the newest game, such as `data-2026-12-04`
+("NBA data up to 2026-12-04"), which becomes the "latest" that `restore` downloads.
+Then it deletes the older data release, so there's always exactly one. It needs the
+[GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) as someone who can
+create releases in the repository. To publish by hand, or only write the zip
+(`nba-snapshot.zip`, git-ignored) without publishing:
 
 ```bash
+uv run --env-file .env python -m nba_query_app.db.publish
 uv run --env-file .env python -m nba_query_app.db.snapshot export
-gh release create data-2026-12-04 nba-snapshot.zip --title "NBA data up to 2026-12-04"
 ```
 
 The snapshot holds rows only, never table definitions (those come from the
@@ -483,7 +493,7 @@ signing each request, and AWS refuses any request it didn't sign.
 ## Project layout
 
 ```
-src/nba_query_app/   application code (db/: migrations runner and data snapshots,
+src/nba_query_app/   application code (db/: migrations runner, data snapshots and publishing them,
                      ingest/: NBA data loading,
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
