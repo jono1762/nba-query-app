@@ -4,6 +4,10 @@
 # everything it prints to logs/daily-update.log (git-ignored; the last 5,000 lines
 # are kept).
 #
+# It first asks the update whether one is due (`--is-due`): after one that worked,
+# nothing new can arrive before the next 4 pm Perth time, so the other runs that day
+# (at sign-in) stop at once, without touching NBA.com, the databases or Docker.
+#
 # The local database's container (docker compose's `db`) is started first if Docker
 # is running but the container isn't, and stopped again afterwards, so nothing is
 # left running that wasn't before. If Docker Desktop itself isn't running, the update
@@ -26,6 +30,12 @@ update() {
   echo "===== $(date '+%Y-%m-%d %H:%M %Z') ====="
   uv run --env-file .env python -m nba_query_app.ingest.update "$@"
 }
+
+uv run --env-file .env python -m nba_query_app.ingest.update --is-due >>"$log" 2>&1
+if [ "$?" -eq 10 ]; then
+  exit 0  # up to date (the line is in the log)
+fi
+# Due (0), or anything else: let the update itself run and report what's wrong.
 
 # Start the local database's container if Docker is up and it isn't (and remember to
 # stop it again).

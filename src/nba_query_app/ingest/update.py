@@ -22,6 +22,13 @@ status 1. With --retry-later, problems that may clear up by themselves (NBA.com 
 Neon not answering) don't notify: it exits with status 75 instead, and
 daily_update.sh tries once more an hour later, which notifies if it fails again.
 
+Scheduled runs update once a day, from 4 pm Perth time (DAILY_TIME), when the
+night's games are finished (about 2 pm Perth), and never before it, even after a
+missed day, so the site never shows a night half loaded. Each update that loaded
+Neon records its time in STATE_FILE; `--is-due` says whether one is due (exit 0) or
+not (exit NOT_DUE), which daily_update.sh asks first, so the other runs that day
+stop at once. Run by hand, the update always runs.
+
 The local database is optional: if it can't be reached (its container or Docker
 stopped), it's skipped with a note, not an alert. daily_update.sh starts the
 container first when Docker Desktop is running.
@@ -33,9 +40,12 @@ import time
 import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
+from datetime import time as clock
 from functools import cache
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import psycopg
 
@@ -55,6 +65,10 @@ from nba_query_app.seasons import nba_today, season_for_date
 from nba_query_app.terminal import line_buffered_stdout
 
 LOG_FILE = "logs/daily-update.log"  # in the project folder; written by daily_update.sh
+STATE_FILE = Path("logs/last-update.txt")  # when the last update loaded Neon (UTC)
+# New games are complete by this time each day (keep in step with schedule_update.sh).
+DAILY_TIME = (ZoneInfo("Australia/Perth"), clock(16, 0))
+NOT_DUE = 10  # --is-due's exit status when the last update is still current
 # The exit status for "only temporary problems, not notified": daily_update.sh tries
 # again later (75 is the usual code for "temporary failure, try again").
 TRY_AGAIN_LATER = 75
@@ -73,6 +87,7 @@ class UpdateResult:
     problems: list[str] = field(default_factory=list)  # each needs a person; empty is good
     # The ones that may well clear up by themselves (NBA.com or Neon not answering).
     temporary: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)  # targets whose data was loaded
     notes: list[str] = field(default_factory=list)  # worth a line in the log, no more
 
 
@@ -180,6 +195,7 @@ def _update_target(
         conn, result.season, today, fetch_info=fetch_info, pause_seconds=pause_seconds,
         sleep=sleep, log=log,
     )  # fmt: skip
+    result.updated.append(target.name)
     for change in changes:
         result.notes.append(
             f"{target.name}: {change.full_name}'s birth date changed, {change.old} to {change.new}."
@@ -191,6 +207,37 @@ def _update_target(
         result.problems.append(
             f"{target.name}: the data-quality checks found {found} unexplained problem(s)."
         )
+
+
+def utc_now() -> datetime:  # a function, so tests can set the time
+    return datetime.now(UTC)
+
+
+def todays_daily_time(now: datetime) -> datetime:
+    """Today's DAILY_TIME (today in its own zone), for an aware datetime `now`."""
+    zone, at = DAILY_TIME
+    return datetime.combine(now.astimezone(zone).date(), at, zone)
+
+
+def is_due(now: datetime, state_file: Path | None = None) -> bool:
+    """Whether a scheduled update should run: it's today's DAILY_TIME or later, and
+    none has worked since (or none is recorded, or the record can't be read). Never
+    earlier in the day, even after a missed day: that night's games may still be in
+    progress, and loading part of a night would be out of date within hours."""
+    daily_time = todays_daily_time(now)
+    if now < daily_time:
+        return False
+    try:
+        last = datetime.fromisoformat((state_file or STATE_FILE).read_text().strip())
+    except (OSError, ValueError):
+        return True
+    return last < daily_time
+
+
+def record_update(now: datetime, state_file: Path | None = None) -> None:
+    state_file = state_file or STATE_FILE
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(now.astimezone(UTC).isoformat() + "\n")
 
 
 def only_temporary(result: UpdateResult) -> bool:
@@ -217,7 +264,25 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"if every problem is temporary (NBA.com or Neon not answering), don't notify: "
         f"exit with status {TRY_AGAIN_LATER} so the caller can try again later",
     )
+    parser.add_argument(
+        "--is-due",
+        action="store_true",
+        help=f"only check whether an update is due: exit 0 if so, {NOT_DUE} if the last "
+        "one is still current (nothing new can have finished since)",
+    )
     args = parser.parse_args(argv)
+    if args.is_due:
+        now = utc_now()
+        if is_due(now):
+            return
+        daily_time = todays_daily_time(now)
+        reason = (
+            f"waiting for {daily_time:%H:%M %Z}, when the night's games are finished"
+            if now < daily_time
+            else f"already updated since {daily_time:%H:%M %Z}"
+        )
+        print(f"{now.astimezone():%Y-%m-%d %H:%M %Z}: not due ({reason}).")
+        raise SystemExit(NOT_DUE)
     started = time.perf_counter()
     today = nba_today()
     print(f"Daily update for {season_for_date(today)} (NBA date {today}).")
@@ -229,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         traceback.print_exc()
         result = UpdateResult(season_for_date(today), problems=[f"The update crashed: {error}"])
 
+    if "Neon" in result.updated:  # the live site's data is current, even if not all is well
+        record_update(utc_now())
     for note in result.notes:
         print(f"Note: {note}")
     seconds = time.perf_counter() - started

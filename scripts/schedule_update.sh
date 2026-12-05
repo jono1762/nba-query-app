@@ -23,7 +23,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 task="NBA Query App daily update"
-perth_time="16:00"  # a couple of hours after the last US games end, all year
+# A couple of hours after the last US games end, all year. Keep in step with
+# DAILY_TIME in ingest/update.py, which skips runs until this time comes round again.
+perth_time="16:00"
 at=""
 case "${1:-}" in
   --at)

@@ -128,8 +128,14 @@ Windows: daily at 4 pm Perth time, a couple of hours after the last US games end
 all year (3 or 4 am in New York; the script converts it to your PC's time zone),
 and 5 minutes after each sign-in, so the data catches up whenever the PC is on. If
 the PC is off or asleep at the daily time, it runs as soon as it's back, and a day
-missed is caught up by the next run (each run fetches the whole season; extra runs
-change nothing). Perth has no daylight saving; on a PC whose time zone has it, the
+missed is caught up by the next run (each run fetches the whole season).
+
+It updates once a day, from 4 pm Perth, and never earlier in the day, even after a
+missed day: the night's games may still be in progress, and half a night would be
+out of date within hours. So a sign-in before 4 pm, or after that day's update has
+worked, stops at once, with no requests to NBA.com. A missed day is caught up by the
+next update. The time of the last update that loaded the live site's data is kept in
+`logs/last-update.txt`. Run by hand, the update always runs. Perth has no daylight saving; on a PC whose time zone has it, the
 run moves by an hour when the clocks change (run the script again to re-sync).
 
 If Docker Desktop is running, the script starts the local database's container

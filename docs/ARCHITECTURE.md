@@ -137,7 +137,8 @@ code's, not the AI's.
 - **Daily update** (`ingest/update.py`): every day (4 pm Perth time) and at each sign-in, a
   Windows scheduled task on a home PC downloads the current season once and loads it into Neon (and the local
   database), adds new players, re-checks a thirtieth of the season's birth dates and
-  runs the quality checks. Nothing is loaded unless every download worked. It's
+  runs the quality checks: once a day from 4 pm Perth, never earlier (other runs
+  stop at once), so a night is never half loaded. Nothing is loaded unless every download worked. It's
   silent on a normal day and shows a Windows notification when something needs a
   person (after one retry an hour later, if NBA.com or Neon wasn't answering). New data raises the data version, so saved answers renew themselves.
 

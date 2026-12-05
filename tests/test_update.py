@@ -2,8 +2,9 @@
 
 import base64
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -258,3 +259,77 @@ def test_no_powershell_means_no_notification_rather_than_a_crash() -> None:
         raise FileNotFoundError("powershell.exe")
 
     assert windows_notification("T", "M", run=missing) is False
+
+
+# --- Once a day ------------------------------------------------------------------------
+
+
+def perth(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo("Australia/Perth"))
+
+
+def test_todays_daily_time_is_4pm_perth_on_perths_date() -> None:
+    from nba_query_app.ingest.update import todays_daily_time
+
+    assert todays_daily_time(perth("2026-12-06 09:00")) == perth("2026-12-06 16:00")
+    # 11 pm on the 5th in New York is already the 6th in Perth.
+    new_york = datetime(2026, 12, 5, 23, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert todays_daily_time(new_york) == perth("2026-12-06 16:00")
+
+
+def test_an_update_is_due_once_from_each_4pm_perth(tmp_path: Path) -> None:
+    from nba_query_app.ingest.update import is_due, record_update
+
+    state = tmp_path / "logs" / "last-update.txt"
+    assert not is_due(perth("2026-12-06 09:00"), state)  # never before 4 pm...
+    assert is_due(perth("2026-12-06 16:00"), state)  # ...nothing recorded yet
+
+    record_update(perth("2026-12-06 16:05"), state)
+    assert not is_due(perth("2026-12-06 19:00"), state)  # done for today
+    assert not is_due(perth("2026-12-07 15:59"), state)
+    assert is_due(perth("2026-12-07 16:00"), state)  # the next night's games are in
+
+
+def test_a_missed_day_still_waits_for_4pm(tmp_path: Path) -> None:
+    from nba_query_app.ingest.update import is_due, record_update
+
+    state = tmp_path / "last-update.txt"
+    record_update(perth("2026-12-04 17:00"), state)  # the 5th was missed
+    # The 6th's games may still be in progress in the morning: don't load half a night.
+    assert not is_due(perth("2026-12-06 09:00"), state)
+    assert is_due(perth("2026-12-06 16:00"), state)  # catches up both nights at once
+
+
+def test_an_unreadable_record_means_due(tmp_path: Path) -> None:
+    from nba_query_app.ingest.update import is_due
+
+    state = tmp_path / "last-update.txt"
+    state.write_text("not a time")
+    assert is_due(perth("2026-12-06 16:30"), state)
+
+
+def test_only_an_update_that_loaded_neon_is_recorded(monkeypatch, tmp_path: Path) -> None:
+    state = tmp_path / "last-update.txt"
+    monkeypatch.setattr(update_module, "STATE_FILE", state)
+    failed = UpdateResult("2026-27", problems=["Downloading 2026-27 failed: x"])
+    assert run_main(monkeypatch, failed)[0] == 1
+    assert not state.exists()
+
+    # Loaded, but the quality checks found something: the data is current, so it counts.
+    loaded = UpdateResult("2026-27", problems=["Neon: quality"], updated=["Neon"])
+    assert run_main(monkeypatch, loaded)[0] == 1
+    assert state.exists()
+
+
+def test_is_due_exits_quietly_with_its_own_status(monkeypatch, tmp_path: Path) -> None:
+    from nba_query_app.ingest.update import NOT_DUE, record_update
+
+    state = tmp_path / "last-update.txt"
+    monkeypatch.setattr(update_module, "STATE_FILE", state)
+    monkeypatch.setattr(update_module, "utc_now", lambda: perth("2026-12-06 09:00"))
+    assert run_main(monkeypatch, UpdateResult("2026-27"), "--is-due") == (NOT_DUE, [])
+
+    monkeypatch.setattr(update_module, "utc_now", lambda: perth("2026-12-06 17:00"))
+    assert run_main(monkeypatch, UpdateResult("2026-27"), "--is-due") == (0, [])
+    record_update(perth("2026-12-06 16:30"), state)
+    assert run_main(monkeypatch, UpdateResult("2026-27"), "--is-due") == (NOT_DUE, [])
