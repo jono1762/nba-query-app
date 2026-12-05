@@ -43,7 +43,7 @@ uv run --env-file .env pytest tests/test_load.py::test_corrected_stat_is_updated
 uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] [--season-type regular|cup-final|play-in|playoffs|all]
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
-uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (up to 2 calls from the free allowance)
+uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 39 questions
 ```
 
@@ -187,3 +187,7 @@ Consequences of this setup:
   - SQL column `COMMENT`s, which are fed to the LLM
 
   A stale comment is a bug, so fix it when you see one. Before asking for review, check that nothing in the diff contradicts these files.
+- **Check whole sections, not just lines that name what changed.** A change in behaviour can leave a description elsewhere wrong without mentioning any changed name, so reread the sections that describe the affected behaviour. In particular:
+  - a change to how a question is answered: `docs/PLAN.md` "What happens when someone asks a question", the Architecture section here, and the README;
+  - a new command, setting or setup step: the README's "Getting started", which must stay a working start-to-finish path on a new machine, plus `.env.example` and the Commands section here;
+  - a changed count or figure (questions, retries, calls per question, row counts): search the docs for the old number.

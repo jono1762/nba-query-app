@@ -63,7 +63,7 @@ Decisions:
 | **GitHub Actions** | Runs the checks and tests on every push to `main` and every pull request. Later it also deploys to AWS. **OIDC** lets GitHub sign in to AWS without storing an AWS password in GitHub. |
 | **Migrations** | Numbered SQL files that create or change the tables, run in order, so every database (laptop, CI, Neon) ends up identical. |
 | **Upsert** | "Insert, or update if it already exists." Loading the same data twice therefore never creates duplicates. |
-| **Eval / test set** | About 30 questions where we already know the right answer. We run the app on them and get a % correct score. |
+| **Eval / test set** | Questions where we already know the right answer (39 in the accuracy test). We run the app on them and get a score. |
 | **Spike** | A quick throwaway experiment to answer "does this even work?" before we build on it. |
 | **NAT gateway / WAF / Secrets Manager** | AWS products that would cost money every month. The plan avoids all three. |
 
@@ -99,7 +99,7 @@ On your laptop:
    - the table layout, with column descriptions
    - basketball terms ("triple-double")
    - a few example questions with their correct SQL
-   - player names found in the question, looked up in the database first (e.g. "Eddie Johnson" matches two players, with their seasons), so the AI doesn't have to guess which one is meant
+   - how to match player names: "contains" on the words the question gives, returning every matching player (e.g. "Eddie Johnson" matches two), so the database, not the AI's memory, decides who exists
    - **today's date, the current season ("2026-27"), and the date of the latest game in the database**
 4. **Gemini replies in a fixed format:** "can this be answered?", a reason, and the SQL. If the answer is no, we politely refuse.
 5. **Safety check on the SQL.**
@@ -108,12 +108,13 @@ On your laptop:
    - No dangerous functions.
    - At most 100 rows are returned.
 6. **Run it** as the read-only database user, with a 5-second time limit. Even if the safety check missed something, the database itself refuses any writes.
-7. **If the query errors,** send the error back to Gemini to fix, at most 2 times, then give up cleanly.
-8. **Phrase the answer.** A second Gemini call gets the question and the result rows (not the database) and writes a short plain-English answer, using only those rows. If the rows don't answer the question, it says so instead of filling the gap from its own memory.
+7. **If the query errors,** or a player name it searched for matches nobody (a misspelling), send the reason back to Gemini to fix, once, then give up cleanly.
+   If the rows count a stat that wasn't recorded in every game (early seasons), our code adds a note saying so.
+8. **Phrase the answer.** A second Gemini call gets the question and the result rows (not the database) and writes a short plain-English answer, using only those rows. If the rows don't answer the question, it says so instead of filling the gap from its own memory. Our code checks that every figure in the answer comes from the rows; if one doesn't, the AI gets one retry, then the user gets the rows with a plain message.
 9. **Show** the plain-English answer, the results table, and the SQL (behind a "Show SQL" toggle).
 10. **Log** each request: question, SQL, success or failure, retries, AI calls and tokens used, estimated cost, and time taken.
 
-So each question takes two AI calls: write the SQL, then phrase the answer (plus up to 2 more if the query errors).
+So each question takes two AI calls: write the SQL, then phrase the answer (plus one more if the query is repaired, and one if the answer is retried).
 
 ---
 
@@ -133,7 +134,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **7. Season totals and data quality.** Done.
 - Season-totals view, and spot-checks against well-known real numbers.
-- **"Tracked since" table**, calculated from the data rather than typed-in dates (the first season from which every season has the stat in ≥ 98% of rows; 99% was too strict, see `spikes/FINDINGS.md`). It drives the AI's refuse-or-caveat rules. Coverage ramps up gradually and unevenly, so these are *not* hard database rules.
+- **"Tracked since" table**, calculated from the data rather than typed-in dates (the first season from which every season has the stat in ≥ 98% of rows; 99% was too strict, see `spikes/FINDINGS.md`). It drives the AI's refusals and the "not recorded in every game" note. Coverage ramps up gradually and unevenly, so these are *not* hard database rules.
 - **Data-quality checks** (a script that runs after loading, plus tests). They report violations for a person to look at; they don't block the load. They flag:
   - *Impossible values:* 3-pointers before 1979-80 (no 3-point line yet), play-in before 2019-20.
   - *Stats that disappear* after being fully recorded.
