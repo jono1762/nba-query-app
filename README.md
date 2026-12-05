@@ -9,9 +9,11 @@ The web API, webpage and AWS hosting are next.
 
 ## Getting started
 
-To run it on your own computer you need [uv](https://docs.astral.sh/uv/) (Python
-tooling), Docker (Docker Desktop on Windows or macOS; on Windows, run the commands
-in WSL) and a Google account for the free Gemini key. From the project folder:
+It runs on macOS, Linux and Windows. You need [uv](https://docs.astral.sh/uv/)
+(Python tooling), Docker (Docker Desktop on macOS or Windows, Docker Engine or
+Docker Desktop on Linux) and a Google account for the free Gemini key. The commands
+are for a macOS or Linux terminal; on Windows, run them in WSL (Linux inside
+Windows). From the project folder:
 
 **1. Install, and start the database.**
 
