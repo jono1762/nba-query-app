@@ -36,8 +36,8 @@ Decisions:
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
 | 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
-| 16 | Webpage | Next |
-| 17 | Neon setup and first AWS deploy | |
+| 16 | Webpage | Done: `web/`, served locally with the API |
+| 17 | Neon setup and first AWS deploy | Next |
 | 18 | Automatic deploys | |
 | 19 | Daily update | |
 | 20 | Polish | |
@@ -204,6 +204,13 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - `docs/ARCHITECTURE.md` describes the system as built: the request flow, the safety layers, the data source, and the key decisions and why. `CLAUDE.md`'s Architecture section points to it and keeps the code-level details. (Written at this step so it describes the real system, not the plan.)
 
 **16. Webpage.** A question box, example questions, the plain-English answer with the results table under it, a "Show SQL" button, and friendly messages for refusals and limits. A note that dates are US dates, and "data up to <newest game>" from `meta.latest_game_date`.
+- Decided (2026-12-05): three plain files in `web/` (HTML, CSS, JavaScript), no framework or build step, light and dark following the visitor's setting. Locally the API serves them at `/`; on AWS they go to S3 behind CloudFront, so the Lambda stays API-only.
+- A note in the footer says questions are sent to Google's Gemini, and Google may keep them and use them to improve its products and AI models, so visitors shouldn't include personal information. (That's because the app uses Gemini's free tier.)
+- Everything from the API goes into the page as text, never HTML, so a question or answer can't run as code in the browser (a test checks the script for the risky calls).
+- A link with `?q=` asks that question when opened, then the question is removed from the address, so refreshing starts clean (and doesn't spend another question).
+- The questions asked in a browser tab are listed under the answer, kept in the browser only (session storage, gone when the tab closes). Clicking one, or using Back and Forward, shows its saved answer again without asking again, so revisiting costs nothing and doesn't count against the limits.
+- Eight example questions, each showing something different: this season's leaders, a champion, a team's record, player details (college), ages, a nickname, a comparison, and an honest refusal (blocks before they were recorded). Each was tried on the real app; all but the college one are accuracy-test questions.
+- Found while choosing them: "Who won the NBA Cup final in 2024-25?" got no answer. The final is at a neutral site, so neither team is stored as home or away, and the AI looked the teams up that way instead of through `team_game_stats`. To fix in the AI's instructions, with an accuracy-test question for it.
 
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.

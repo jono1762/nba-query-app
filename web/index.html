@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NBA Query App</title>
+  <meta name="description" content="Ask NBA stat questions in plain English. Answers come from a database query over every official game since 1946-47.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>NBA Query App</h1>
+      <p class="lede">
+        Ask about players, teams and games from 1946-47 to today. An AI writes a
+        database query, the query runs on real box scores, and the answer comes only
+        from what it returns.
+      </p>
+    </header>
+
+    <form id="ask-form" autocomplete="off">
+      <label for="question" class="visually-hidden">Your question</label>
+      <input id="question" name="question" type="text" maxlength="500" required
+             enterkeyhint="send" placeholder="Who scored the most points in 2025-26?">
+      <button type="submit" id="ask-button">Ask</button>
+    </form>
+    <p class="data-note">
+      <span id="data-through">Official games only: regular season, NBA Cup final, play-in and playoffs.</span>
+      Dates are US dates.
+    </p>
+
+    <section id="result" class="result" aria-live="polite" hidden></section>
+
+    <section id="history" class="history" aria-labelledby="history-heading" hidden>
+      <div class="history-head">
+        <h2 id="history-heading">Asked in this tab</h2>
+        <button type="button" id="clear-history" class="link-button">Clear</button>
+      </div>
+      <ul id="history-list"></ul>
+    </section>
+
+    <section class="examples" aria-labelledby="examples-heading">
+      <h2 id="examples-heading">Try one</h2>
+      <ul>
+        <li><button type="button" class="example">Who has scored the most points this season?</button></li>
+        <li><button type="button" class="example">Who won the 1998 NBA championship?</button></li>
+        <li><button type="button" class="example">How many regular-season games did the Warriors win in 2015-16?</button></li>
+        <li><button type="button" class="example">Which college has produced the most NBA players?</button></li>
+        <li><button type="button" class="example">Who is the youngest player to score 50 points in a game?</button></li>
+        <li><button type="button" class="example">How many triple-doubles did the Joker have in 2023-24?</button></li>
+        <li><button type="button" class="example">Who won more playoff games, Derek Fisher or Tim Duncan?</button></li>
+        <li><button type="button" class="example">How many blocks did Wilt Chamberlain have in 1961-62?</button></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      Data from stats.nba.com. The AI's query is checked for safety and run by a
+      read-only database user, and every figure in the answer is checked against the
+      results. Questions are sent to Google's Gemini AI, and Google may keep them and
+      use them to improve its products, including its AI models, so don't include
+      personal information.
+      <a href="https://github.com/jono1762/nba-query-app">How it works</a>
+    </p>
+  </footer>
+</body>
+</html>

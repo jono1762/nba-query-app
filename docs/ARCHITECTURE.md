@@ -7,7 +7,7 @@ How the app works, as built. It's written for a reader new to the project:
 ## The pieces
 
 ```
-Visitor's browser
+Visitor's browser: the webpage (web/: HTML, CSS, JavaScript)
    │  POST /api/ask {"question": "..."}
    ▼
 Web API (FastAPI, src/nba_query_app/api/)
@@ -29,8 +29,9 @@ Postgres
 On a home machine:  stats.nba.com ──► ingest/ (download, clean up, load) ──► nba schema
 ```
 
-Today it all runs locally (Postgres in Docker). The plan is AWS Lambda for the API,
-S3 and CloudFront for the webpage, and Neon for Postgres (PLAN steps 16-17).
+Today it all runs locally (Postgres in Docker), with the API serving the webpage
+too. The plan is AWS Lambda for the API, S3 and CloudFront for the webpage, and Neon
+for Postgres (PLAN step 17).
 
 ## A question, start to finish
 
@@ -63,7 +64,9 @@ S3 and CloudFront for the webpage, and Neon for Postgres (PLAN steps 16-17).
    every number in it against what the AI was shown (`query/grounding.py`); if one
    isn't there, one retry naming it, then the visitor gets the rows with a plain
    message instead of a made-up figure.
-9. **Reply.** JSON with `status` (`answered`, `refused`, `failed`, `limited`),
+9. **Reply.** The webpage shows the answer, the results table and the SQL (behind a
+   "Show SQL" toggle), inserted as plain text so nothing in them can run as code. It's
+   JSON with `status` (`answered`, `refused`, `failed`, `limited`),
    `text` (fit to show a visitor), the SQL, columns and rows. Answers and refusals
    are saved for the next asker. A failure's technical detail goes to the log, not
    the page. Each question also logs one line with its AI calls, tokens, time and
