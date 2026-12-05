@@ -34,8 +34,8 @@ Decisions:
 | 11 | SQL safety checker | Done |
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
-| 14 | Accuracy test | Next |
-| 15 | Web API, plus `docs/ARCHITECTURE.md` | |
+| 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
+| 15 | Web API, plus `docs/ARCHITECTURE.md` | Next |
 | 16 | Webpage | |
 | 17 | Neon setup and first AWS deploy | |
 | 18 | Automatic deploys | |
@@ -191,6 +191,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Each answer is checked twice: are the result rows right, and does the plain-English answer say only what the rows show?
 - Note which kinds of question fail (wrong table, misread stat, multi-step logic), since that decides what to improve: the instructions and examples, or an agent loop (see step 12).
 - It runs only when triggered by hand, to save the free AI allowance.
+- Result (2026-12-05): 33/39 on the first run. The failures were wrong queries, each fixed by a rule (empty values sorted first, a player's wins counted from the wrong table, the regular-season filter left out, a stat asked about before it existed) plus the recording note moved into code. Then 39/39. No agent loop needed for now. Details in `spikes/FINDINGS.md`.
 
 **15. Web API.** The `/api/ask` endpoint with rate limiting, caching, and clear error messages. Its tests use a fake AI.
 - Also write `docs/ARCHITECTURE.md` now that a question can travel the whole path. It covers the request flow, the safety layers, the data source, and the key decisions and why. Then trim `CLAUDE.md`'s Architecture section to a pointer plus code-level details. (Deferred until here so it describes the real system, not the plan.)
