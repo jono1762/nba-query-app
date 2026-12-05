@@ -85,6 +85,11 @@ so they don't touch your data.
 A whole season is two requests (player and team logs). Reruns are safe: unchanged
 rows are skipped.
 
+The same commands work on Neon, the hosted database the live site uses: set
+`NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.
+`backfill --from 2026-27 --neon`. A new Neon database is set up with `migrate --neon`
+then `snapshot restore --neon`.
+
 ```bash
 uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27  # just the current season
 uv run --env-file .env python -m nba_query_app.ingest.backfill --help          # all options

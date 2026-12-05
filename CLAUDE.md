@@ -9,7 +9,7 @@ A portfolio project, focused on the backend. Users ask NBA player-stat questions
 Built so far:
 - project skeleton and CI
 - `nba` schema and database roles
-- stats.nba.com downloader, normalizer, loader and backfill CLI. The local DB holds 1946-47 to now: regular season, NBA Cup final, play-in and playoffs, about 1.49M player rows, 147K team rows and 286 MB. NBA Cup games are tagged with their round.
+- stats.nba.com downloader, normalizer, loader and backfill CLI. The local DB holds 1946-47 to now: regular season, NBA Cup final, play-in and playoffs, about 1.49M player rows, 147K team rows and 333 MB (the same on Neon). NBA Cup games are tagged with their round.
 - team box scores (final score and team totals) from the team-level log
 - playoff rounds and series (`games.playoff_round*` columns, `nba.playoff_series` view)
 - player details (`nba.player_details`: position, height, weight, birth date, college, country, draft)
@@ -30,7 +30,7 @@ The phased plan, with decisions, trade-offs and a progress table, is in `docs/PL
 
 ## Commands
 
-Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login); the web API also reads `API_DATABASE_URL` (its own login, for limits and saved answers) and `VISITOR_HASH_KEY` (the secret key for hashing visitors' IPs). `--env-file .env` provides them all (copy it from `.env.example`).
+Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login); the web API also reads `API_DATABASE_URL` (its own login, for limits and saved answers) and `VISITOR_HASH_KEY` (the secret key for hashing visitors' IPs). `NEON_DATABASE_URL` is Neon's owner login (direct, not the pooler): the data commands (migrate, snapshot, backfill, player_details, quality) use it instead of `DATABASE_URL` with `--neon` (`db/target.py`). `--env-file .env` provides them all (copy it from `.env.example`).
 
 ```bash
 uv sync                                                # create .venv, install deps
@@ -52,6 +52,8 @@ uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real A
 uv run --env-file .env python -m nba_query_app.api          # webpage + web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 40 questions
 ```
+
+Add `--neon` to `migrate`, `snapshot`, `backfill`, `player_details` or `quality` to work on Neon (the hosted database) instead of the local one.
 
 The backfill makes real requests to stats.nba.com (about 340 for the full history, two per season and season type, roughly 10 minutes). Run it only when data is actually needed.
 
@@ -195,7 +197,7 @@ Consequences of this setup:
 ## Constraints to keep in mind
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
-- **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
+- **Two databases with the same data:** the local Docker one (`DATABASE_URL`) and Neon in Sydney (`NEON_DATABASE_URL`, `--neon`), which the live site will use. Neon was set up from the snapshot on 2026-12-05 (Postgres 18; about 333 MB of the free plan's storage). Its compute sleeps after 5 minutes idle.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.

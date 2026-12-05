@@ -15,10 +15,10 @@ Usage:
     uv run --env-file .env python -m nba_query_app.ingest.backfill                # 1946-47 to now
     uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27 # current season
     uv run --env-file .env python -m nba_query_app.ingest.backfill --season-type playoffs
+    uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27 --neon  # on Neon
 """
 
 import argparse
-import os
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -28,6 +28,7 @@ from typing import Any
 
 import psycopg
 
+from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.ingest.cup import cup_rounds, final_only
 from nba_query_app.ingest.fetch import SEASON_TYPES, fetch_league_game_log
 from nba_query_app.ingest.load import LoadResult, load_batch, load_cup_rounds
@@ -133,6 +134,7 @@ def parse_args(argv: Sequence[str] | None, today: date) -> argparse.Namespace:
     )
     parser.add_argument("--season-type", choices=SEASON_TYPE_CHOICES, default="all")
     parser.add_argument("--pause", type=float, default=1.0, help="seconds between requests")
+    add_neon_option(parser)
     args = parser.parse_args(argv)
 
     if season_start_year(args.last) > season_start_year(current):
@@ -148,7 +150,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"Loading {len(args.seasons)} season(s) x {len(season_types)} type(s)...")
 
     started = time.perf_counter()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with psycopg.connect(admin_url(args.neon)) as conn:
         results = backfill(conn, args.seasons, season_types, pause_seconds=args.pause)
         refresh_player_details(conn, pause_seconds=args.pause)
         version, latest = conn.execute(
