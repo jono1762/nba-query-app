@@ -5,6 +5,7 @@ description = "Ask NBA player stat questions in plain English; answers come from
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.165.1",
     "nba-api>=1.10",
     "psycopg[binary]>=3.2",
     "requests>=2.31",
@@ -14,8 +15,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.0",
     "pytest>=8",
     "ruff>=0.8",
+    "uvicorn>=0.55.0",
 ]
 
 [build-system]
@@ -27,6 +30,8 @@ packages = ["src/nba_query_app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# FastAPI itself imports a module its telemetry library has deprecated; nothing to fix here.
+filterwarnings = ["ignore:The opentelemetry._logs module is deprecated:DeprecationWarning"]
 
 [tool.ruff]
 line-length = 100

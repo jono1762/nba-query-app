@@ -140,7 +140,7 @@ A single row describing the loaded data.
 | Column | Meaning |
 |---|---|
 | `id` | Always true; makes sure there's only one row. |
-| `data_version` | Goes up whenever a load changes something. The answer cache is cleared when it changes. |
+| `data_version` | Goes up whenever a load changes something. The web API reuses a saved answer only while it is unchanged. |
 | `latest_game_date` | Date of the newest game loaded. |
 | `updated_at` | When the data last changed. |
 

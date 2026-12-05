@@ -26,6 +26,9 @@ uv run --env-file .env python -m nba_query_app.db.migrate   # create the tables
 # once: the read-only login AI-written SQL runs as (READER_DATABASE_URL in .env)
 docker compose exec db psql -U nba -c \
   "CREATE ROLE nba_app_reader LOGIN PASSWORD 'reader_local_dev' IN ROLE nba_reader"
+# once: the web API's login for its rate limits and saved answers (API_DATABASE_URL)
+docker compose exec db psql -U nba -c \
+  "CREATE ROLE nba_app_api LOGIN PASSWORD 'api_local_dev' IN ROLE nba_api"
 ```
 
 The database lives in Docker and runs only while its container is up: after a
@@ -123,6 +126,30 @@ uv run --env-file .env python -m nba_query_app.ask "Who scored the most points i
 It prints the answer, then the SQL the AI wrote, the result rows, and the AI calls,
 tokens and time used, with what it would cost if billing were on.
 
+### Web API
+
+The same, over HTTP, as the webpage will use it. Also needs `API_DATABASE_URL`.
+
+```bash
+uv run --env-file .env python -m nba_query_app.api     # serves http://127.0.0.1:8000
+
+curl -X POST localhost:8000/api/ask -H 'content-type: application/json' \
+  -d '{"question": "Who scored the most points in 2025-26?"}'
+curl localhost:8000/api/info     # newest game in the data, today, the season
+```
+
+`/api/ask` replies with JSON: `status` (`answered`, `refused`, `failed` or `limited`),
+`text` (the answer, or a message fit to show a visitor), `sql`, `columns`, `rows`,
+`truncated` and `cached`. Limits, both settings in `.env`:
+- `QUESTIONS_PER_VISITOR_PER_HOUR` (default 10) per visitor (IP address), cached
+  answers included. Over it: HTTP 429 with `Retry-After` (seconds to wait).
+- `AI_QUESTIONS_PER_DAY` (default 150) for everyone together, counting only
+  questions that go to the AI; the day is Pacific time, when Gemini's allowance
+  resets. Over it: HTTP 503, while already-saved answers still work.
+
+A question asked again (ignoring case, accents and end punctuation) is answered
+from the saved copy, with no AI calls, until new data is loaded or the day changes.
+
 ### Accuracy test
 
 39 questions: 32 with known right answers and 7 the app should refuse
@@ -178,7 +205,8 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,
                      cost estimates,
-                     api/: the web API's per-visitor and daily limits and saved answers,
+                     api/: the web API (FastAPI), its per-visitor and daily limits
+                     and saved answers,
                      ask.py: ask a question from the command line,
                      accuracy.py, accuracy_cases.py: the accuracy test)
 migrations/          database schema changes (numbered SQL files)

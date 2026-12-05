@@ -19,22 +19,24 @@ Built so far:
 - Gemini client, AI instructions, and the two-call flow that answers a question, with a command-line version
 - retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
 - accuracy test: questions with hand-checked SQL, scored against the real app
+- web API (FastAPI): `POST /api/ask` and `GET /api/info`, with per-visitor and daily limits and saved answers
 
 Not built yet:
-- API and frontend
+- webpage
 - AWS deploy
 
 The phased plan, with decisions, trade-offs and a progress table, is in `docs/PLAN.md`. Update its progress table and any changed decisions in the same branch as the work.
 
 ## Commands
 
-Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login). `--env-file .env` provides both (copy it from `.env.example`).
+Use uv for everything; there's no plain pip workflow. Database tests and the migration runner read `DATABASE_URL` (the admin login); anything that runs AI-written SQL reads `READER_DATABASE_URL` (a read-only login); the web API also reads `API_DATABASE_URL` (its own login, for limits and saved answers). `--env-file .env` provides all three (copy it from `.env.example`).
 
 ```bash
 uv sync                                                # create .venv, install deps
 docker compose up -d                                   # local Postgres 16 on :5432
 uv run --env-file .env python -m nba_query_app.db.migrate   # apply migrations
 docker compose exec db psql -U nba -c "CREATE ROLE nba_app_reader LOGIN PASSWORD 'reader_local_dev' IN ROLE nba_reader"   # once: read-only login (READER_DATABASE_URL)
+docker compose exec db psql -U nba -c "CREATE ROLE nba_app_api LOGIN PASSWORD 'api_local_dev' IN ROLE nba_api"   # once: the web API's login (API_DATABASE_URL)
 
 uv run ruff check . && uv run ruff format --check .    # lint + format check (CI runs both)
 uv run --env-file .env pytest                          # all tests
@@ -44,6 +46,7 @@ uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] 
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (usually 2 calls from the free allowance)
+uv run --env-file .env python -m nba_query_app.api          # the web API on http://127.0.0.1:8000 (real AI)
 uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 39 questions
 ```
 
@@ -70,7 +73,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 **Upserts change only what changed.**
 - `DO UPDATE … WHERE (cols) IS DISTINCT FROM (EXCLUDED cols)` skips unchanged rows.
 - `cur.rowcount` after `executemany` counts rows actually inserted or changed.
-- `nba.meta.data_version` is bumped only when something changed. It will be the cache-invalidation key, so reloading identical data must not bump it.
+- `nba.meta.data_version` is bumped only when something changed. It is the web API's cache key (saved answers are reused only for the same version), so reloading identical data must not bump it.
 - Team and player names are updated only when `name_as_of` is the same date or newer, so loading an old season can't overwrite a current name.
 
 **Data quirks handled in `normalize.py`** (details in `spikes/FINDINGS.md`):
@@ -127,8 +130,16 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 - Every question logs one JSON line on the `nba_query_app.usage` logger (`log_usage`): question (first 200 characters), status, models, calls, tries, tokens, `cost_usd` and seconds, so usage can be totalled per day (on AWS it lands in CloudWatch, Amazon's log store). `cost_usd` is what it would cost with billing on (`llm/prices.py`: US dollars per million tokens per model, thinking billed as output; an unlisted model gives `None` rather than a wrong figure). On the free tier the real cost is $0.
 - `conn` must be a read-only user's connection with no open transaction; the CLI connects with autocommit. The instructions are read from the database once per `TwoStepAnswerer`.
 - Questions are whitespace-collapsed and stripped of accents ("Dončić" becomes "Doncic", matching the stored names); empty ones or ones over 500 characters fail without an AI call.
-- `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result).
+- `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result); `api/` is the web version (below).
 - **The recording note** (`query/recorded.py`) is decided in code, because the AI added it for players whose seasons were all fully recorded (Nikola Jokic) even when told not to. `stats_used` finds the partly recorded stats (from `nba.stat_tracked_since`: first recorded before fully recorded) named in the SQL; the players are the text values in the rows; and a query checks whether any of their games before the stat was fully recorded lacks it, within the seasons and season types the SQL compares to literal values (`filtered_values`). If so, one sentence per stat, worded from the data ("Steals were recorded from 1970-71, and not in every game until 1983-84, so games without them aren't counted."). Team-only queries get no note.
+
+**Web API** (`api/`, FastAPI). `api/app.py`: `POST /api/ask {"question"}` and `GET /api/info` (newest game, today, season, for the webpage's "data up to"). `python -m nba_query_app.api` serves it locally with uvicorn (a dev dependency; Lambda will use an adapter in step 17).
+- A question goes: visitor's hourly limit (`limits.count_visitor`, 429) → saved answer (`cache.saved_response`, no AI calls) → daily limit on questions sent to the AI (`limits.count_ai_question`, 503) → `TwoStepAnswerer` → answers and refusals saved (not failures, not `UNGROUNDED_ANSWER`). Empty or over-long questions get 422 before they count against the daily limit.
+- Every reply is JSON with `status` (`answered`, `refused`, `failed`, `limited`) and `text`. HTTP status by `Answer.failure`: `question` 422, `ai_unavailable` 503 with `Retry-After`; other failures are 200 with a plain `FAILED_TEXT` message, and the technical detail goes to the log line (`nba_query_app.api` logger, one JSON line per request, next to the usage line). Unexpected errors are 500 and drop both connections. Rows go out as JSON via `_json_value` (numerics as numbers, dates as ISO text).
+- Two logins: `READER_DATABASE_URL` for AI-written SQL, `API_DATABASE_URL` (role `nba_api`) for `app.rate_limits` and `app.answer_cache`, so AI SQL never runs as a user that can write. Both connections are kept between requests and reopened if a `SELECT 1` finds them dropped (Neon closes them when it sleeps); a reopened reader gets a new `TwoStepAnswerer`. One request at a time per process (a lock), since a connection can't be shared.
+- Limits are fixed windows (this hour UTC; this day Pacific, when Gemini's allowance resets), counted with one upsert each, refused requests included. Visitors are stored as a hash of their IP (`request.client.host`; behind CloudFront that will need the forwarded viewer address, step 17). Settings: `QUESTIONS_PER_VISITOR_PER_HOUR` (10), `AI_QUESTIONS_PER_DAY` (150).
+- The cache key is `question_key` (lower case, no accents, single spaces, no end punctuation) plus `nba.meta.data_version` and the US Eastern date; saving deletes entries for older versions or days. So the daily update needs to clear nothing.
+- `create_app(config)` takes a function returning `ApiConfig`, called on the first request, so importing `app` needs no settings and tests pass a fake AI.
 
 **Accuracy test** (`accuracy.py`, questions in `accuracy_cases.py`). Each `Case` has a question, a kind (for seeing which kinds fail) and a hand-checked correct query (`None` means the app should refuse). Both run against the real database each time, so answers never go stale and "this season" works; no frozen copy. `grade` checks two things: the rows (the app's rows hold the correct query's values in the same order; extra columns and later rows are fine; numbers within rounding; `any_of` for a team's abbreviation or name) and the answer (states the first row's values, isn't `UNGROUNDED_ANSWER`, has `answer_includes` and none of `answer_excludes`). Correct queries return only the deciding values, are regular season unless asked otherwise (as the AI is told), and mustn't repeat a worked example from `prompt.py`. A test runs every correct query through the safety checker on the empty schema. Results go to `accuracy_results/` (git-ignored).
 

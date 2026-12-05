@@ -93,8 +93,9 @@ On a home machine:
 ---
 
 ## What happens when someone asks a question
-1. **Rate limit check.** Each visitor gets a fixed number of questions per hour (e.g. 10). There's also an overall daily cap so the free Gemini allowance is never used up.
-2. **Cache check.** If the same question was already asked since the last data update, the saved answer is returned and skip the AI calls.
+1. **Rate limit check.** Each visitor gets a fixed number of questions per hour (10). Over it, the visitor is told how long to wait.
+2. **Cache check.** If the same question (ignoring case, accents and end punctuation) was already asked the same day since the last data update, the saved answer is returned with no AI calls.
+   Otherwise there's an overall daily cap on questions sent to the AI (150), so the free Gemini allowance is never used up; saved answers still work past it.
 3. **Build the AI instructions.** These include:
    - the table layout, with column descriptions
    - basketball terms ("triple-double")
@@ -195,6 +196,11 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Result (2026-12-05): 33/39 on the first run. The failures were wrong queries, each fixed by a rule (empty values sorted first, a player's wins counted from the wrong table, the regular-season filter left out, a stat asked about before it existed) plus the recording note moved into code. Then 39/39. No agent loop needed for now. Details in `spikes/FINDINGS.md`.
 
 **15. Web API.** The `/api/ask` endpoint with rate limiting, caching, and clear error messages. Its tests use a fake AI.
+- Decided (2026-12-05): FastAPI, with `POST /api/ask` and `GET /api/info` (newest game and season, for the webpage's "data up to").
+- Rate limits and saved answers live in an `app` schema, written by a new login (role `nba_api`) that can't touch the stats. The AI's SQL still runs only as the read-only user, which can't even see `app`. So there are two database connections, both kept open between requests.
+- Limits: 10 questions per visitor per hour (cached answers included, so one visitor can't hog the site), and 150 questions a day sent to the AI for everyone together (Gemini Flash-Lite allows about 500 calls a day, a question takes about 2). The day is Pacific time, when Gemini's allowance resets. Both are settings. Visitors are counted by a hash of their IP address.
+- Saved answers are reused until the data version changes (new games loaded) or the day changes (US Eastern), since "this season" and ages depend on the date. Answers and refusals are saved, failures aren't. Nothing to clear by hand.
+- Error messages: every reply has a `status` and a `text` fit to show a visitor. The technical detail of a failure (e.g. the database's error) goes to the log, not the page. HTTP codes: 422 for an empty or over-long question, 429 over the visitor limit, 503 over the daily limit or when the AI is unavailable (both with the seconds to wait), 500 for anything unexpected.
 - Also write `docs/ARCHITECTURE.md` now that a question can travel the whole path. It covers the request flow, the safety layers, the data source, and the key decisions and why. Then trim `CLAUDE.md`'s Architecture section to a pointer plus code-level details. (Deferred until here so it describes the real system, not the plan.)
 
 **16. Webpage.** A question box, example questions, the plain-English answer with the results table under it, a "Show SQL" button, and friendly messages for refusals and limits. A note that dates are US dates, and "data up to <newest game>" from `meta.latest_game_date`.
@@ -202,11 +208,12 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.
 - Export that fresh database as a **snapshot** (a compressed `pg_dump` of the `nba` schema, about 28 MB; it holds only public NBA stats, no logins or keys). The same file loads Neon, and it's published as a GitHub Release (a download attached to the repo, not stored in it). The README's Getting started then becomes: restore the snapshot (about a minute, no NBA.com needed), then top up the current season with `backfill --from <current season>` (a minute, the same path as the daily update). So a fresh clone doesn't depend on downloading 80 seasons from NBA.com, where one bad season or a block would stop it; if the top-up fails, it still has everything up to the snapshot date. The full backfill moves to a "rebuilding the data" section for maintainers.
+- Run the web API on Lambda through an adapter (Mangum), create the `nba_api` login on Neon, and pass the visitor's real IP address through CloudFront (otherwise every visitor looks like CloudFront and shares one limit).
 - Schedule the daily update (on the home machine) for mid-afternoon Perth time, after the last US games have finished. Add the SAM config for the AWS pieces and a **billing alert at $1**. The first deploy is by hand.
 
 **18. Automatic deploys** whenever code is merged to `main`.
 
-**19. Daily update.** A scheduled task on the home machine fetches the current season, upserts it, and clears the cache. Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
+**19. Daily update.** A scheduled task on the home machine fetches the current season, upserts it, and so retires the saved answers (new data means a new data version). Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
 - Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
 
@@ -218,7 +225,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 **Official, competitive games only:** regular season, NBA Cup final, play-in and playoffs. Exhibitions are excluded, including the All-Star game, Rising Stars and preseason. They don't count in official stats, so mixing them in would inflate totals and every question would have to filter them out. The All-Star game was also checked: the source has it from 1950-51 to 2023-24 but can't reliably identify the new-format games from 2024-25 on.
 
 ## Trade-offs
-- **One database for everything.** Rate limits, cache and logs go in the same Postgres as the stats: simpler. Downside: even a cached answer wakes Neon, which takes under a second.
+- **One database for everything.** Rate limits and the cache go in the same Postgres as the stats, in their own `app` schema with their own login: simpler than another service. Downside: even a cached answer wakes Neon, which takes under a second. Logs go to the AWS log store (CloudWatch), one line per request.
 - **Upload the code as a zip, not a Docker image.** Simpler on AWS. Docker is still used locally and in testing.
 - **Season totals are calculated from game rows.** They always match the game data; rare edge cases may differ slightly from NBA.com.
 - **Answers are phrased by a second AI call.** Plain-English answers are much friendlier than a bare table, but every question takes at least two AI calls, which uses the free allowance twice as fast. The cache and the rate limits keep that in check. The phrasing call sees only the result rows, so it can't add facts from the AI's memory.

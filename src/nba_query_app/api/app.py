@@ -1,0 +1,326 @@
+"""The web API (docs/PLAN.md step 15), built with FastAPI.
+
+    POST /api/ask   {"question": "..."}  ->  the answer, the rows and the SQL
+    GET  /api/info                       ->  the newest game in the data, today, the season
+
+A question goes through, in order:
+1. the visitor's limit (questions per hour, limits.py), else 429;
+2. the saved answers (cache.py): a hit is returned at once, with no AI calls;
+3. the daily limit on questions that go to the AI (limits.py), else 503;
+4. the Answerer (query/ask.py), whose answer or refusal is then saved.
+
+Every reply is JSON with a "status" ("answered", "refused", "failed" or "limited")
+and a "text" fit to show the visitor. Answers and refusals are 200; a question
+that's empty or too long, or a body that isn't {"question": "..."}, is 422; the AI
+being unavailable is 503 (with Retry-After), as is the daily limit; an unexpected
+error is 500. A failure's technical detail goes to the log, not to the visitor.
+
+Two database logins: the read-only one (READER_DATABASE_URL) that AI-written SQL runs
+as, and the API's own (API_DATABASE_URL, role nba_api) for limits and saved answers,
+so the AI's queries never run as a user that can write anything. Both connections
+are kept between requests (on AWS Lambda, between invocations of a warm instance)
+and reopened if the database dropped them (Neon closes them when it goes to sleep).
+Requests are handled one at a time per process, since a connection can't be shared
+by two at once; on Lambda each instance takes one request at a time anyway.
+"""
+
+import json
+import logging
+import os
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+import psycopg
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from nba_query_app.api.cache import data_version, question_key, save_response, saved_response
+from nba_query_app.api.limits import count_ai_question, count_visitor
+from nba_query_app.llm.client import LlmClient
+from nba_query_app.llm.gemini import gemini_from_env
+from nba_query_app.query.ask import (
+    MAX_QUESTION_LENGTH,
+    UNGROUNDED_ANSWER,
+    Answer,
+    Answerer,
+    TwoStepAnswerer,
+)
+from nba_query_app.seasons import nba_today, season_for_date
+
+api_log = logging.getLogger("nba_query_app.api")
+
+# Defaults for the limits, which can be changed by setting these variables. Gemini's
+# free Flash-Lite allowance is about 500 calls a day per model (spikes/FINDINGS.md),
+# and a question takes about 2, so 150 a day leaves room for retries and the CLI.
+QUESTIONS_PER_VISITOR_PER_HOUR = 10
+AI_QUESTIONS_PER_DAY = 150
+# How long to tell the visitor to wait when the AI is unavailable.
+AI_RETRY_SECONDS = 60
+CONNECT_TIMEOUT_SECONDS = 10
+
+FAILED_TEXT = {
+    "ai_unavailable": (
+        "The AI is busy or has used up its free allowance for now. Please try again in a minute."
+    ),
+    "ai_reply": "Sorry, something went wrong answering that. Please try again or rephrase it.",
+    "query": "Sorry, that question couldn't be answered. Try rephrasing it.",
+}
+ERROR_TEXT = "Something went wrong on our side. Please try again in a minute."
+BAD_REQUEST_TEXT = 'Send JSON like {"question": "Who scored the most points in 2025-26?"}.'
+
+
+@dataclass(frozen=True)
+class ApiConfig:
+    reader_url: str  # read-only login (role nba_reader) that AI-written SQL runs as
+    api_url: str  # the API's own login (role nba_api): limits and saved answers
+    llm: LlmClient
+    questions_per_visitor_per_hour: int = QUESTIONS_PER_VISITOR_PER_HOUR
+    ai_questions_per_day: int = AI_QUESTIONS_PER_DAY
+    today: Callable[[], date] = nba_today
+
+    @classmethod
+    def from_env(cls) -> "ApiConfig":
+        missing = [v for v in ("READER_DATABASE_URL", "API_DATABASE_URL") if not os.environ.get(v)]
+        if missing:
+            raise RuntimeError(f"{' and '.join(missing)} not set (run with --env-file .env)")
+        return cls(
+            reader_url=os.environ["READER_DATABASE_URL"],
+            api_url=os.environ["API_DATABASE_URL"],
+            llm=gemini_from_env(),
+            questions_per_visitor_per_hour=int(
+                os.environ.get("QUESTIONS_PER_VISITOR_PER_HOUR", QUESTIONS_PER_VISITOR_PER_HOUR)
+            ),
+            ai_questions_per_day=int(os.environ.get("AI_QUESTIONS_PER_DAY", AI_QUESTIONS_PER_DAY)),
+        )
+
+
+class AskRequest(BaseModel):
+    question: str
+
+
+class _Connection:
+    """One autocommit connection, kept between requests and reopened when it's gone."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._conn: psycopg.Connection | None = None
+
+    def get(self) -> tuple[psycopg.Connection, bool]:
+        """(the connection, whether it was just opened)."""
+        if self._conn is not None and not self._conn.closed:
+            try:
+                self._conn.execute("SELECT 1")
+                return self._conn, False
+            except psycopg.OperationalError:  # dropped, e.g. the database went to sleep
+                self._conn.close()
+        self._conn = psycopg.connect(
+            self._url, autocommit=True, connect_timeout=CONNECT_TIMEOUT_SECONDS
+        )
+        return self._conn, True
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+
+class _State:
+    """The settings, connections and answerer, created on the first request (so
+    importing the app needs no settings) and reused after."""
+
+    def __init__(self, config: Callable[[], ApiConfig]) -> None:
+        self.lock = threading.Lock()
+        self._make_config = config
+        self._config: ApiConfig | None = None
+        self._api: _Connection | None = None
+        self._reader: _Connection | None = None
+        self._answerer: Answerer | None = None
+
+    def config(self) -> ApiConfig:
+        if self._config is None:
+            self._config = self._make_config()
+            self._api = _Connection(self._config.api_url)
+            self._reader = _Connection(self._config.reader_url)
+        return self._config
+
+    def api(self) -> psycopg.Connection:
+        self.config()
+        return self._api.get()[0]
+
+    def answerer(self) -> Answerer:
+        config = self.config()
+        conn, reopened = self._reader.get()
+        if reopened or self._answerer is None:
+            # The answerer keeps its instructions, read from the database, between
+            # questions; a new connection gets a new answerer.
+            self._answerer = TwoStepAnswerer(config.llm, conn, today=config.today)
+        return self._answerer
+
+    def reset(self) -> None:
+        """Drop both connections, after an unexpected error, so the next request starts clean."""
+        for conn in (self._api, self._reader):
+            if conn is not None:
+                conn.close()
+        self._answerer = None
+
+
+def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
+    """`config` is called on the first request; tests pass one with a fake AI."""
+    state = _State(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        state.reset()  # close the connections when the server stops
+
+    app = FastAPI(title="NBA Query App", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    @app.post("/api/ask")
+    def ask(body: AskRequest, request: Request) -> JSONResponse:
+        started = time.perf_counter()
+        visitor_ip = request.client.host if request.client else "unknown"
+
+        def reply(status_code: int, content: dict[str, Any], **log: Any) -> JSONResponse:
+            """The response, logged as one JSON line on the "nba_query_app.api" logger."""
+            api_log.info(
+                json.dumps(
+                    {
+                        "question": body.question[:200],
+                        "status": content["status"],
+                        "http_status": status_code,
+                        "cached": content.get("cached", False),
+                        **log,
+                        "seconds": round(time.perf_counter() - started, 2),
+                    }
+                )
+            )
+            headers = {}
+            if "retry_after" in content:
+                headers["Retry-After"] = str(content["retry_after"])
+            return JSONResponse(content, status_code=status_code, headers=headers)
+
+        with state.lock:
+            try:
+                config = state.config()
+                api = state.api()
+                visitor = count_visitor(api, visitor_ip, config.questions_per_visitor_per_hour)
+                if not visitor.allowed:
+                    return reply(
+                        429,
+                        _limited(
+                            f"That's {config.questions_per_visitor_per_hour} questions this "
+                            "hour, the most allowed. Please try again later.",
+                            visitor.retry_after,
+                        ),
+                    )
+
+                problem = _question_problem(body.question)
+                if problem:
+                    return reply(422, {"status": "failed", "text": problem})
+
+                key = question_key(body.question)
+                version = data_version(api)
+                today = config.today()
+                saved = saved_response(api, key, version, today)
+                if saved is not None:
+                    return reply(200, {**saved, "cached": True})
+
+                daily = count_ai_question(api, config.ai_questions_per_day)
+                if not daily.allowed:
+                    return reply(
+                        503,
+                        _limited(
+                            "The site has answered as many new questions today as its free AI "
+                            "allowance allows. Please try again tomorrow, or ask a question "
+                            "someone has already asked.",
+                            daily.retry_after,
+                        ),
+                    )
+
+                answer = state.answerer().ask(body.question)
+                response = answer_response(answer)
+                if answer.status != "failed" and answer.text != UNGROUNDED_ANSWER:
+                    save_response(api, key, version, today, response)
+            except Exception:
+                api_log.exception("unexpected error answering %r", body.question[:200])
+                state.reset()
+                return reply(500, {"status": "failed", "text": ERROR_TEXT})
+
+        if answer.failure == "ai_unavailable":
+            response["retry_after"] = AI_RETRY_SECONDS
+        status_code = {"question": 422, "ai_unavailable": 503}.get(answer.failure, 200)
+        detail = {"failure": answer.failure, "detail": answer.text} if answer.failure else {}
+        return reply(status_code, {**response, "cached": False}, **detail)
+
+    @app.get("/api/info")
+    def info() -> JSONResponse:
+        with state.lock:
+            try:
+                today = state.config().today()
+                latest = state.api().execute("SELECT latest_game_date FROM nba.meta").fetchone()[0]
+            except Exception:
+                api_log.exception("unexpected error in /api/info")
+                state.reset()
+                return JSONResponse({"status": "failed", "text": ERROR_TEXT}, status_code=500)
+        return JSONResponse(
+            {
+                "latest_game_date": latest.isoformat() if latest else None,
+                "today": today.isoformat(),
+                "season": season_for_date(today),
+            }
+        )
+
+    @app.exception_handler(RequestValidationError)
+    def bad_request(request: Request, error: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"status": "failed", "text": BAD_REQUEST_TEXT}, status_code=422)
+
+    return app
+
+
+def answer_response(answer: Answer) -> dict[str, Any]:
+    """What the visitor gets for an Answer (and what's saved for the next asker)."""
+    return {
+        "status": answer.status,
+        "text": FAILED_TEXT.get(answer.failure, answer.text) if answer.failure else answer.text,
+        "sql": answer.sql,
+        "columns": answer.columns,
+        "rows": [[_json_value(v) for v in row] for row in answer.rows],
+        "truncated": answer.truncated,
+    }
+
+
+def _question_problem(question: str) -> str | None:
+    """Why the question can't be asked at all (checked before it counts against the
+    daily limit), or None. The Answerer checks the same again."""
+    question = " ".join(question.split())
+    if not question:
+        return "Please ask a question."
+    if len(question) > MAX_QUESTION_LENGTH:
+        return f"Please keep questions under {MAX_QUESTION_LENGTH} characters."
+    return None
+
+
+def _limited(text: str, retry_after: int) -> dict[str, Any]:
+    return {"status": "limited", "text": text, "retry_after": retry_after}
+
+
+def _json_value(value: Any) -> Any:
+    """A database value as JSON: numerics as numbers, dates as 'YYYY-MM-DD'."""
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, date | datetime):
+        return value.isoformat()
+    return str(value)
+
+
+app = create_app()
