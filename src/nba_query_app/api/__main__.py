@@ -2,9 +2,9 @@
 
     uv run --env-file .env python -m nba_query_app.api
 
-Needs READER_DATABASE_URL, API_DATABASE_URL and GEMINI_API_KEY (see README). Each
-question that isn't already saved uses the free AI allowance, like the CLI. Logs,
-including one usage line per question, go to the terminal.
+Needs READER_DATABASE_URL, API_DATABASE_URL, VISITOR_HASH_KEY and GEMINI_API_KEY
+(see README). Each question that isn't already saved uses the free AI allowance,
+like the CLI. Logs, including one usage line per question, go to the terminal.
 """
 
 import logging

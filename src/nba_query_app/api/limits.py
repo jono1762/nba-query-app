@@ -9,12 +9,21 @@ Two limits, each a counter in app.rate_limits per bucket and time window:
 
 The windows are fixed (this hour, this day), not rolling: simple, and one counter
 per window. Every request counts, even a refused one, so retrying straight away
-doesn't help. Visitors are stored as a hash of their IP address, not the address.
+doesn't help.
+
+A visitor is their IP address (`visitor_id`), with two adjustments:
+- IPv6 addresses count by their first half (the /64 block), since a home connection
+  usually gets a whole block and could otherwise switch addresses at will;
+- only a keyed hash (HMAC) is stored, never the address. The key is a setting kept
+  outside the database (VISITOR_HASH_KEY), so the stored hashes can't be turned back
+  into addresses by trying all 4 billion IPv4 ones, as a plain hash could.
 `conn` is the API's login (role nba_api), in autocommit mode, so each count is
 saved at once.
 """
 
 import hashlib
+import hmac
+import ipaddress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -34,15 +43,30 @@ class Count:
     retry_after: int  # seconds until the window ends and the count starts again
 
 
-def visitor_bucket(ip_address: str) -> str:
-    return "visitor:" + hashlib.sha256(ip_address.encode()).hexdigest()[:16]
+def visitor_id(ip_address: str, key: str) -> str:
+    """'visitor:<keyed hash>' of the address, or of its /64 block for IPv6. An IPv4
+    address written as IPv6 (::ffff:203.0.113.7) counts as the IPv4 one. Text that
+    isn't an address (a test client's "testclient") is hashed as it is."""
+    try:
+        address = ipaddress.ip_address(ip_address.strip())
+    except ValueError:
+        visitor = ip_address
+    else:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if isinstance(address, ipaddress.IPv6Address):
+            visitor = str(ipaddress.IPv6Network((address, 64), strict=False))
+        else:
+            visitor = str(address)
+    digest = hmac.new(key.encode(), visitor.encode(), hashlib.sha256).hexdigest()
+    return "visitor:" + digest[:32]
 
 
 def count_visitor(
-    conn: psycopg.Connection, ip_address: str, per_hour: int, at: datetime | None = None
+    conn: psycopg.Connection, visitor: str, per_hour: int, at: datetime | None = None
 ) -> Count:
-    """Count one question from this visitor this hour."""
-    return _count(conn, visitor_bucket(ip_address), "hour", VISITOR_TIME_ZONE, per_hour, at)
+    """Count one question from this visitor (a `visitor_id`) this hour."""
+    return _count(conn, visitor, "hour", VISITOR_TIME_ZONE, per_hour, at)
 
 
 def count_ai_question(conn: psycopg.Connection, per_day: int, at: datetime | None = None) -> Count:

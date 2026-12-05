@@ -68,6 +68,7 @@ def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
             reader_url=logins["nba_reader"],
             api_url=logins["nba_api"],
             llm=llm,
+            visitor_hash_key="test-key",
             questions_per_visitor_per_hour=per_hour,
             ai_questions_per_day=per_day,
             today=lambda: TODAY,

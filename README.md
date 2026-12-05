@@ -128,7 +128,9 @@ tokens and time used, with what it would cost if billing were on.
 
 ### Web API
 
-The same, over HTTP, as the webpage will use it. Also needs `API_DATABASE_URL`.
+The same, over HTTP, as the webpage will use it. Also needs `API_DATABASE_URL` and
+`VISITOR_HASH_KEY` (the secret key for hashing visitors' IP addresses; any long
+random text) in `.env`.
 
 ```bash
 uv run --env-file .env python -m nba_query_app.api     # serves http://127.0.0.1:8000
@@ -141,7 +143,8 @@ curl localhost:8000/api/info     # newest game in the data, today, the season
 `/api/ask` replies with JSON: `status` (`answered`, `refused`, `failed` or `limited`),
 `text` (the answer, or a message fit to show a visitor), `sql`, `columns`, `rows`,
 `truncated` and `cached`. Limits, both settings in `.env`:
-- `QUESTIONS_PER_VISITOR_PER_HOUR` (default 10) per visitor (IP address), cached
+- `QUESTIONS_PER_VISITOR_PER_HOUR` (default 10) per visitor (IP address, or its /64
+  block for IPv6; only a keyed hash is stored), cached
   answers included. Over it: HTTP 429 with `Retry-After` (seconds to wait).
 - `AI_QUESTIONS_PER_DAY` (default 150) for everyone together, counting only
   questions that go to the AI; the day is Pacific time, when Gemini's allowance

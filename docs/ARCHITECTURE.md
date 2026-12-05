@@ -34,8 +34,8 @@ S3 and CloudFront for the webpage, and Neon for Postgres (PLAN steps 16-17).
 
 ## A question, start to finish
 
-1. **Limits** (`api/limits.py`). Each visitor (counted by a hash of their IP address)
-   gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
+1. **Limits** (`api/limits.py`). Each visitor (their IP address, or its /64 block for
+   IPv6, stored only as a keyed hash) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
    many seconds to wait.
 2. **Saved answer** (`api/cache.py`). The same question, ignoring case, accents and
    end punctuation, asked earlier the same day with the same data, is answered from

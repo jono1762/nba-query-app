@@ -45,7 +45,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from nba_query_app.api.cache import data_version, question_key, save_response, saved_response
-from nba_query_app.api.limits import count_ai_question, count_visitor
+from nba_query_app.api.limits import count_ai_question, count_visitor, visitor_id
 from nba_query_app.llm.client import LlmClient
 from nba_query_app.llm.gemini import gemini_from_env
 from nba_query_app.query.ask import (
@@ -86,19 +86,22 @@ class ApiConfig:
     reader_url: str  # read-only login (role nba_reader) that AI-written SQL runs as
     api_url: str  # the API's own login (role nba_api): limits and saved answers
     llm: LlmClient
+    visitor_hash_key: str  # secret key for hashing visitors' IP addresses (limits.py)
     questions_per_visitor_per_hour: int = QUESTIONS_PER_VISITOR_PER_HOUR
     ai_questions_per_day: int = AI_QUESTIONS_PER_DAY
     today: Callable[[], date] = nba_today
 
     @classmethod
     def from_env(cls) -> "ApiConfig":
-        missing = [v for v in ("READER_DATABASE_URL", "API_DATABASE_URL") if not os.environ.get(v)]
+        required = ("READER_DATABASE_URL", "API_DATABASE_URL", "VISITOR_HASH_KEY")
+        missing = [v for v in required if not os.environ.get(v)]
         if missing:
-            raise RuntimeError(f"{' and '.join(missing)} not set (run with --env-file .env)")
+            raise RuntimeError(f"{', '.join(missing)} not set (run with --env-file .env)")
         return cls(
             reader_url=os.environ["READER_DATABASE_URL"],
             api_url=os.environ["API_DATABASE_URL"],
             llm=gemini_from_env(),
+            visitor_hash_key=os.environ["VISITOR_HASH_KEY"],
             questions_per_visitor_per_hour=int(
                 os.environ.get("QUESTIONS_PER_VISITOR_PER_HOUR", QUESTIONS_PER_VISITOR_PER_HOUR)
             ),
@@ -215,7 +218,11 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
             try:
                 config = state.config()
                 api = state.api()
-                visitor = count_visitor(api, visitor_ip, config.questions_per_visitor_per_hour)
+                visitor = count_visitor(
+                    api,
+                    visitor_id(visitor_ip, config.visitor_hash_key),
+                    config.questions_per_visitor_per_hour,
+                )
                 if not visitor.allowed:
                     return reply(
                         429,
