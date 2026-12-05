@@ -79,7 +79,8 @@ UPSERT_TEAM_STATS = _upsert_sql(
     "team_game_stats", TeamGameStats, ("game_id", "team_id"), only_if_newer=False
 )
 
-# Bump the version only when something changed, so caches are cleared only when needed.
+# Bump the version only when something changed, so saved answers (api/cache.py) are
+# retired only when needed.
 BUMP_META = """
 UPDATE nba.meta
 SET data_version = data_version + 1,

@@ -72,6 +72,10 @@ MIN_REPAIR_SECONDS = 6.0
 NAME_SEARCH = re.compile(r"full_name\s+I?LIKE\s+'%((?:[^'%]|'')+)%'", re.IGNORECASE)
 
 Status = Literal["answered", "refused", "failed"]
+# Why a question failed, so callers can react (the web API picks its HTTP status):
+# the question itself (empty or too long), the AI unreachable or out of allowance,
+# the AI's reply not in the agreed shape, or the query refused or failing.
+Failure = Literal["question", "ai_unavailable", "ai_reply", "query"]
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,7 @@ class Answer:
     status: Status
     # answered: the plain-English answer; refused: why; failed: what went wrong.
     text: str
+    failure: Failure | None = None  # set only when status is "failed"
     sql: str | None = None
     columns: list[str] = field(default_factory=list)
     rows: list[tuple[Any, ...]] = field(default_factory=list)
@@ -117,10 +122,13 @@ class TwoStepAnswerer:
         # AI sees: "Dončić" arrives as "Doncic".
         question = strip_accents(" ".join(question.split()))
         if not question:
-            return Answer(question, "failed", "Please ask a question.")
+            return Answer(question, "failed", "Please ask a question.", failure="question")
         if len(question) > MAX_QUESTION_LENGTH:
             return Answer(
-                question, "failed", f"Please keep questions under {MAX_QUESTION_LENGTH} characters."
+                question,
+                "failed",
+                f"Please keep questions under {MAX_QUESTION_LENGTH} characters.",
+                failure="question",
             )
 
         calls: list[LlmReply] = []
@@ -159,30 +167,34 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish("failed", f"The AI couldn't be reached: {error}")
+                return finish(
+                    "failed", f"The AI couldn't be reached: {error}", failure="ai_unavailable"
+                )
 
             reply = _parse_sql_reply(calls[-1].text)
             if reply is None:
-                return finish("failed", "The AI's reply wasn't in the expected format.")
+                return finish(
+                    "failed", "The AI's reply wasn't in the expected format.", failure="ai_reply"
+                )
             answerable, reason, sql = reply
             if not answerable:
                 return finish(
                     "refused", reason or "That question can't be answered from this data."
                 )
 
-            failure, result = self._run(sql)
+            problem, result = self._run(sql)
             if result is not None and not result.rows:
                 missing = self._names_matching_nobody(sql)
                 if missing:
-                    failure = no_player_matched(missing)
-            if failure is None:
+                    problem = no_player_matched(missing)
+            if problem is None:
                 break
             if repairs_left == 0 or time_left() < MIN_REPAIR_SECONDS:
                 if result is None:  # the query itself failed
-                    return finish("failed", failure, sql=sql)
+                    return finish("failed", problem, failure="query", sql=sql)
                 break  # still no player matched: answer from the empty rows
             repairs_left -= 1
-            prompt = repair_request(question, context, sql, failure)
+            prompt = repair_request(question, context, sql, problem)
 
         found = {
             "sql": sql,
@@ -206,7 +218,12 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish("failed", f"The AI couldn't phrase the answer: {error}", **found)
+                return finish(
+                    "failed",
+                    f"The AI couldn't phrase the answer: {error}",
+                    failure="ai_unavailable",
+                    **found,
+                )
             text = calls[-1].text.strip()
             invented = unsupported_figures(text, [prompt])
             if not invented:

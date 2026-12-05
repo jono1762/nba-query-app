@@ -1,7 +1,8 @@
 # Database schema
 
 Everything the app answers from lives in one Postgres schema (a folder of tables),
-`nba`. This page describes it for people. The AI gets the same information from
+`nba`. This page describes it for people. (A second schema, `app`, holds the web
+API's own records, rate-limit counters and saved answers; the AI can't query it.) The AI gets the same information from
 the column comments in `migrations/`, which say the same things in fewer words.
 
 **What's in it:** every official, competitive NBA game from 1946-47 (the BAA, the
@@ -139,7 +140,7 @@ A single row describing the loaded data.
 | Column | Meaning |
 |---|---|
 | `id` | Always true; makes sure there's only one row. |
-| `data_version` | Goes up whenever a load changes something. The answer cache is cleared when it changes. |
+| `data_version` | Goes up whenever a load changes something. The web API reuses a saved answer only while it is unchanged. |
 | `latest_game_date` | Date of the newest game loaded. |
 | `updated_at` | When the data last changed. |
 

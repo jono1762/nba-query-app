@@ -1,0 +1,286 @@
+"""The web API end to end: a fake AI, and real logins in the reader and API roles."""
+
+import uuid
+from collections.abc import Callable, Iterator
+from datetime import date
+from decimal import Decimal
+
+import psycopg
+import pytest
+from conftest import NbaData
+from fastapi.testclient import TestClient
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from test_ask import TOP_SCORER, FakeLlm, sql_reply
+
+from nba_query_app.api.app import (
+    AI_RETRY_SECONDS,
+    BAD_REQUEST_TEXT,
+    ERROR_TEXT,
+    FAILED_TEXT,
+    NOT_FOUND_TEXT,
+    WRONG_METHOD_TEXT,
+    ApiConfig,
+    _json_value,
+    create_app,
+)
+from nba_query_app.llm.client import LlmUnavailableError
+
+TODAY = date(2026, 11, 23)
+MakeClient = Callable[..., TestClient]
+
+
+@pytest.fixture
+def logins(db: psycopg.Connection, test_db_url: str, nba_data: NbaData) -> Iterator[dict[str, str]]:
+    """Connection URLs for new login users in nba_reader and nba_api, over a database
+    holding one game, with Luka Doncic in it."""
+    nba_data.player(1629029, "Luka Doncic")
+    nba_data.player(2, "Someone Else")
+    nba_data.game("g1", "2025-26", game_date="2026-01-26")
+    nba_data.stats("g1", 1629029, 1, won=True, pts=73, fgm=25, ftm=12)
+    nba_data.stats("g1", 2, 2, won=False, pts=20, fgm=8, ftm=4)
+    db.execute("UPDATE nba.meta SET latest_game_date = '2026-01-26'")
+    urls, users = {}, []
+    for role in ("nba_reader", "nba_api"):
+        user, password = f"test_{role}_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+        db.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE {}").format(
+                sql.Identifier(user), sql.Literal(password), sql.Identifier(role)
+            )
+        )
+        urls[role] = make_conninfo(test_db_url, user=user, password=password)
+        users.append(user)
+    yield urls
+    db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ANY(%s)", (users,)
+    )
+    for user in users:
+        db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(user)))
+
+
+@pytest.fixture
+def make_client(logins: dict[str, str]) -> Iterator[MakeClient]:
+    """make_client(llm, per_hour=..., per_day=...) -> a TestClient for a new app."""
+    clients: list[TestClient] = []
+
+    def _make(llm: FakeLlm, per_hour: int = 10, per_day: int = 100) -> TestClient:
+        config = ApiConfig(
+            reader_url=logins["nba_reader"],
+            api_url=logins["nba_api"],
+            llm=llm,
+            visitor_hash_key="test-key",
+            questions_per_visitor_per_hour=per_hour,
+            ai_questions_per_day=per_day,
+            today=lambda: TODAY,
+        )
+        client = TestClient(create_app(lambda: config))
+        client.__enter__()  # runs the app's startup; __exit__ closes its connections
+        clients.append(client)
+        return client
+
+    yield _make
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+def ask(client: TestClient, question: str):
+    return client.post("/api/ask", json={"question": question})
+
+
+def test_answered_question(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "Luka Doncic scored 73 points.")
+
+    response = ask(make_client(llm), "Who scored the most points in a game?")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "answered",
+        "text": "Luka Doncic scored 73 points.",
+        "sql": TOP_SCORER,
+        "columns": ["full_name", "pts"],
+        "rows": [["Luka Doncic", 73]],
+        "truncated": False,
+        "cached": False,
+    }
+
+
+def test_the_same_question_again_is_answered_from_the_cache(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "Luka Doncic scored 73 points.")
+    client = make_client(llm)
+    first = ask(client, "Who scored the most points in a game?").json()
+
+    again = ask(client, "  who scored the most points in a game ").json()
+
+    assert again == {**first, "cached": True}
+    assert len(llm.calls) == 2  # only the first time
+
+
+def test_refusal_is_saved_too(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply("", answerable=False, reason="No salary data."))
+    client = make_client(llm)
+
+    first, again = ask(client, "Who earns most?"), ask(client, "Who earns most?")
+
+    assert first.status_code == 200
+    assert first.json()["status"] == "refused"
+    assert first.json()["text"] == "No salary data."
+    assert again.json()["cached"] is True
+    assert len(llm.calls) == 1
+
+
+def test_cache_is_not_used_after_the_data_changes(
+    make_client: MakeClient, db: psycopg.Connection
+) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.", sql_reply(TOP_SCORER), "Still 73.")
+    client = make_client(llm)
+    ask(client, "Top scorer?")
+    db.execute("UPDATE nba.meta SET data_version = data_version + 1")
+
+    response = ask(client, "Top scorer?").json()
+
+    assert (response["text"], response["cached"]) == ("Still 73.", False)
+
+
+def test_failed_query_is_explained_plainly_and_not_saved(make_client: MakeClient) -> None:
+    bad = sql_reply("SELECT no_such_column FROM players")
+    llm = FakeLlm(bad, bad, sql_reply(TOP_SCORER), "73.")
+    client = make_client(llm)
+
+    failed = ask(client, "Top scorer?")
+    again = ask(client, "Top scorer?")
+
+    assert failed.status_code == 200
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["text"] == FAILED_TEXT["query"]  # not the database's error
+    assert failed.json()["sql"] == "SELECT no_such_column FROM players"
+    assert again.json()["status"] == "answered"
+
+
+def test_ai_unavailable_is_503_with_retry_after(make_client: MakeClient) -> None:
+    llm = FakeLlm(LlmUnavailableError("HTTP 503: overloaded"))
+
+    response = ask(make_client(llm), "Top scorer?")
+
+    assert response.status_code == 503
+    assert response.json()["text"] == FAILED_TEXT["ai_unavailable"]
+    assert response.headers["Retry-After"] == str(AI_RETRY_SECONDS)
+
+
+@pytest.mark.parametrize("question", ["", "   ", "x" * 501])
+def test_empty_or_long_question_is_422_and_uses_no_daily_allowance(
+    make_client: MakeClient, question: str
+) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.")
+    client = make_client(llm, per_day=1)
+
+    response = ask(client, question)
+
+    assert response.status_code == 422
+    assert response.json()["status"] == "failed"
+    assert llm.calls == []
+    assert ask(client, "Top scorer?").json()["status"] == "answered"
+
+
+@pytest.mark.parametrize("body", [{}, {"question": 5}, {"q": "Top scorer?"}])
+def test_body_in_the_wrong_shape_is_422(make_client: MakeClient, body: dict) -> None:
+    response = make_client(FakeLlm()).post("/api/ask", json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {"status": "failed", "text": BAD_REQUEST_TEXT}
+
+
+def test_visitor_limit(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.")
+    client = make_client(llm, per_hour=2)
+
+    responses = [ask(client, "Top scorer?") for _ in range(3)]
+
+    assert [r.status_code for r in responses] == [200, 200, 429]  # cached answers count too
+    limited = responses[-1]
+    assert limited.json()["status"] == "limited"
+    assert 0 < int(limited.headers["Retry-After"]) <= 3600
+    assert limited.json()["retry_after"] == int(limited.headers["Retry-After"])
+
+
+def test_daily_limit_stops_new_questions_but_not_saved_ones(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.")
+    client = make_client(llm, per_day=1)
+    ask(client, "Top scorer?")
+
+    new = ask(client, "Who had the most assists?")
+    saved = ask(client, "Top scorer?")
+
+    assert new.status_code == 503
+    assert new.json()["status"] == "limited"
+    assert "Retry-After" in new.headers
+    assert saved.status_code == 200
+    assert saved.json()["cached"] is True
+
+
+def test_connection_dropped_between_requests_is_reopened(
+    make_client: MakeClient, db: psycopg.Connection, logins: dict[str, str]
+) -> None:
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.", sql_reply(TOP_SCORER), "73 again.")
+    client = make_client(llm)
+    ask(client, "Top scorer?")
+    # What happens when Neon goes to sleep: the server closes every connection.
+    db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE usename LIKE 'test_nba_%%' AND pid <> pg_backend_pid()"
+    )
+
+    response = ask(client, "Who scored the most?")
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "73 again."
+
+
+def test_unexpected_error_is_500(logins: dict[str, str]) -> None:
+    def broken_config() -> ApiConfig:
+        raise RuntimeError("API_DATABASE_URL not set")
+
+    with TestClient(create_app(broken_config)) as client:
+        response = ask(client, "Top scorer?")
+
+    assert response.status_code == 500
+    assert response.json() == {"status": "failed", "text": ERROR_TEXT}
+
+
+def test_unknown_address_is_404_in_the_same_shape(make_client: MakeClient) -> None:
+    response = make_client(FakeLlm()).get("/")
+
+    assert response.status_code == 404
+    assert response.json() == {"status": "failed", "text": NOT_FOUND_TEXT}
+
+
+def test_wrong_method_is_405_in_the_same_shape(make_client: MakeClient) -> None:
+    response = make_client(FakeLlm()).get("/api/ask")
+
+    assert response.status_code == 405
+    assert response.json() == {"status": "failed", "text": WRONG_METHOD_TEXT}
+    assert response.headers["Allow"] == "POST"
+
+
+def test_info(make_client: MakeClient) -> None:
+    response = make_client(FakeLlm()).get("/api/info")
+
+    assert response.json() == {
+        "latest_game_date": "2026-01-26",
+        "today": "2026-11-23",
+        "season": "2026-27",
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("27"), 27),
+        (Decimal("27.15"), 27.15),
+        (date(2026, 1, 26), "2026-01-26"),
+        ("18 years 11 mons 25 days", "18 years 11 mons 25 days"),
+        (None, None),
+        (True, True),
+    ],
+)
+def test_json_value(value: object, expected: object) -> None:
+    assert _json_value(value) == expected
