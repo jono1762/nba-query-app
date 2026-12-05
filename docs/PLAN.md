@@ -205,7 +205,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **16. Webpage.** A question box, example questions, the plain-English answer with the results table under it, a "Show SQL" button, and friendly messages for refusals and limits. A note that dates are US dates, and "data up to <newest game>" from `meta.latest_game_date`.
 - Decided (2026-12-05): three plain files in `web/` (HTML, CSS, JavaScript), no framework or build step, light and dark following the visitor's setting. Locally the API serves them at `/`; on AWS they go to S3 behind CloudFront, so the Lambda stays API-only.
-- A note in the footer says questions are sent to Google's Gemini, which on the free tier may keep them and use them to improve its products and AI models, so visitors shouldn't include personal information.
+- A note in the footer says questions are sent to Google's Gemini, and Google may keep them and use them to improve its products and AI models, so visitors shouldn't include personal information. (That's because the app uses Gemini's free tier.)
 - Everything from the API goes into the page as text, never HTML, so a question or answer can't run as code in the browser (a test checks the script for the risky calls).
 - A link with `?q=` asks that question when opened, then the question is removed from the address, so refreshing starts clean (and doesn't spend another question).
 - The questions asked in a browser tab are listed under the answer, kept in the browser only (session storage, gone when the tab closes). Clicking one, or using Back and Forward, shows its saved answer again without asking again, so revisiting costs nothing and doesn't count against the limits.

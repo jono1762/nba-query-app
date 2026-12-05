@@ -142,7 +142,7 @@ hashing visitors' IP addresses; any long random text) in `.env`.
 The page (`web/`: plain HTML, CSS and JavaScript, no framework) has the question box,
 example questions, the answer with the results table under it, and the SQL behind a
 "Show SQL" toggle. Refusals, limits and errors get a plain message. A note in the footer tells visitors
-that questions go to Google's Gemini, which may use them on the free tier. Questions asked in a browser tab
+that questions go to Google's Gemini, and Google may use them. Questions asked in a browser tab
 are listed under the answer ("Asked in this tab", kept in the browser only, until the
 tab closes): clicking one, or using Back and Forward, shows its answer again without
 asking again. Clear wipes the list and the page. A link like
