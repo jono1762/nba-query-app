@@ -156,6 +156,7 @@ def test_reply_in_the_wrong_shape_fails(reader: psycopg.Connection, reply: str) 
     answer = answerer(FakeLlm(reply), reader).ask("q?")
 
     assert answer.status == "failed"
+    assert answer.failure == "ai_reply"
     assert "expected format" in answer.text
 
 
@@ -165,6 +166,7 @@ def test_unsafe_sql_is_refused_and_not_run(reader: psycopg.Connection) -> None:
     answer = answerer(llm, reader).ask("Delete everyone")
 
     assert answer.status == "failed"
+    assert answer.failure == "query"
     assert "safety check" in answer.text
     assert answer.sql == "DROP TABLE players"  # the one repair didn't help either
     assert answer.llm_calls == 2
@@ -180,14 +182,17 @@ def test_database_error_fails_and_the_connection_still_works(reader: psycopg.Con
     worked = ask.ask("q2?")
 
     assert failed.status == "failed"
+    assert failed.failure == "query"
     assert "no_such_column" in failed.text
     assert worked.status == "answered"
+    assert worked.failure is None
 
 
 def test_ai_unreachable_on_the_first_call(reader: psycopg.Connection) -> None:
     answer = answerer(FakeLlm(LlmQuotaError("HTTP 429: quota")), reader).ask("q?")
 
     assert answer.status == "failed"
+    assert answer.failure == "ai_unavailable"
     assert "couldn't be reached" in answer.text
     assert answer.llm_calls == 0
 
@@ -196,6 +201,7 @@ def test_ai_unreachable_on_the_second_call_keeps_the_rows(reader: psycopg.Connec
     answer = answerer(FakeLlm(sql_reply(TOP_SCORER), LlmQuotaError("quota")), reader).ask("q?")
 
     assert answer.status == "failed"
+    assert answer.failure == "ai_unavailable"
     assert answer.rows == [("Luka Doncic", 73)]
     assert answer.llm_calls == 1
 
@@ -207,6 +213,7 @@ def test_empty_or_long_question_makes_no_calls(reader: psycopg.Connection, quest
     answer = answerer(llm, reader).ask(question)
 
     assert answer.status == "failed"
+    assert answer.failure == "question"
     assert llm.calls == []
 
 
