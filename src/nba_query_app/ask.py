@@ -17,11 +17,13 @@ import psycopg
 
 from nba_query_app.llm.gemini import gemini_from_env
 from nba_query_app.query.ask import Answer, TwoStepAnswerer
+from nba_query_app.terminal import line_buffered_stdout
 
 ROWS_SHOWN = 20
 
 
 def main(argv: list[str] | None = None) -> int:
+    line_buffered_stdout()
     parser = argparse.ArgumentParser(description="Ask an NBA stats question.")
     parser.add_argument("question", help="the question, in quotes")
     args = parser.parse_args(argv)

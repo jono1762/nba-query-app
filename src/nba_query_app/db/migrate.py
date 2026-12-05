@@ -14,6 +14,8 @@ from pathlib import Path
 
 import psycopg
 
+from nba_query_app.terminal import line_buffered_stdout
+
 MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "migrations"
 
 CREATE_TRACKING_TABLE = """
@@ -47,6 +49,7 @@ def apply_migrations(conn: psycopg.Connection, directory: Path = MIGRATIONS_DIR)
 
 
 def main() -> None:
+    line_buffered_stdout()
     database_url = os.environ["DATABASE_URL"]
     with psycopg.connect(database_url, autocommit=True) as conn:
         newly_applied = apply_migrations(conn)

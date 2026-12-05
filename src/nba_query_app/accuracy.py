@@ -41,6 +41,7 @@ import psycopg
 from nba_query_app.query.ask import UNGROUNDED_ANSWER, Answer, Answerer
 from nba_query_app.query.grounding import ROUNDING, numbers
 from nba_query_app.query.run import QueryResult, run_query
+from nba_query_app.terminal import line_buffered_stdout
 
 RESULTS_DIR = Path("accuracy_results")
 # Seconds between questions: at about 2 AI calls each (3 with a repair), a run stays
@@ -207,6 +208,7 @@ def summary(results: Sequence[Result]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    line_buffered_stdout()
     from nba_query_app.accuracy_cases import CASES
     from nba_query_app.llm.gemini import gemini_from_env
     from nba_query_app.query.ask import TwoStepAnswerer

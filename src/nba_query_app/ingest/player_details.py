@@ -27,6 +27,7 @@ import psycopg
 from psycopg import sql
 
 from nba_query_app.ingest.fetch import fetch_player_index, fetch_player_info
+from nba_query_app.terminal import line_buffered_stdout
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,7 @@ def refresh_player_details(
 
 
 def main() -> None:
+    line_buffered_stdout()
     started = time.perf_counter()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         result = refresh_player_details(conn)
