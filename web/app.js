@@ -125,10 +125,16 @@ async function post(question) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
+    const body = JSON.stringify({ question });
     const response = await fetch("/api/ask", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      headers: {
+        "Content-Type": "application/json",
+        // On AWS, CloudFront signs each request it passes to the API, and AWS refuses
+        // a signed POST without the SHA-256 hash of its body in this header.
+        "x-amz-content-sha256": await sha256Hex(body),
+      },
+      body,
       signal: controller.signal,
     });
     try {
@@ -140,6 +146,12 @@ async function post(question) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The SHA-256 hash of `text` (as UTF-8), in lower-case hex.
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function showReply(question, reply, fromHistory = false) {
