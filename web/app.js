@@ -30,6 +30,7 @@ form.addEventListener("submit", (event) => {
 
 for (const example of document.querySelectorAll(".example")) {
   example.addEventListener("click", () => {
+    if (busy) return;  // don't change the box while another question is being answered
     input.value = example.textContent;
     ask(example.textContent);
   });
@@ -160,15 +161,19 @@ function showReply(question, reply, fromHistory = false) {
     }
   }
 
+  const notes = [];
   if (reply.columns && reply.columns.length) {
-    parts.push(table(reply.columns, reply.rows));
-    const notes = [];
+    if (reply.rows.length) parts.push(table(reply.columns, reply.rows));
     if (reply.truncated) notes.push(`Showing the first ${reply.rows.length} rows.`);
     if (!reply.rows.length) notes.push("The query returned no rows.");
     if (reply.rows.some((row) => row.includes(null))) notes.push("— means not recorded.");
-    if (fromHistory) notes.push("Shown from this tab's history, not asked again.");
-    else if (reply.cached) notes.push("Saved answer: this question was asked earlier today.");
-    if (notes.length) parts.push(element("p", "meta", notes.join(" ")));
+  }
+  if (fromHistory) notes.push("Shown from this tab's history, not asked again.");
+  else if (reply.cached) notes.push("Saved answer: this question was asked earlier today.");
+  const meta = element("p", "meta");
+  if (notes.length) {
+    meta.textContent = notes.join(" ");
+    parts.push(meta);
   }
 
   if (reply.sql) {
@@ -178,6 +183,14 @@ function showReply(question, reply, fromHistory = false) {
   }
 
   show(reply.status, ...parts);
+
+  // Only now, laid out on the page, can we tell whether the table is too wide.
+  const wrap = result.querySelector(".table-wrap");
+  if (wrap && wrap.scrollWidth > wrap.clientWidth) {
+    const hint = "Scroll the table sideways to see all of it.";
+    meta.textContent = meta.textContent ? `${hint} ${meta.textContent}` : hint;
+    if (!meta.isConnected) wrap.after(meta);
+  }
 }
 
 function loadHistory() {

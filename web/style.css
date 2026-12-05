@@ -172,6 +172,10 @@ button:focus-visible, a:focus-visible {
   font-size: 1.1rem;
 }
 
+/* Text from the visitor or the AI may hold a very long word: wrap it rather than
+   push the page sideways. */
+.answer, .asked, .history-question { overflow-wrap: anywhere; }
+
 .label { font-weight: 600; }
 
 .working {
@@ -200,7 +204,8 @@ button:focus-visible, a:focus-visible {
 
 .table-wrap {
   margin: 18px 0 0;
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 30rem;        /* long results scroll inside, keeping the page short */
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -219,6 +224,8 @@ th, td {
 }
 
 th {
+  position: sticky;         /* the header stays in view while the rows scroll */
+  top: 0;
   font-weight: 600;
   color: var(--muted);
   background: var(--code-bg);
