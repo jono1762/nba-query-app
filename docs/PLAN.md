@@ -201,11 +201,14 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.
+- Export that fresh database as a **snapshot** (a compressed `pg_dump` of the `nba` schema, about 28 MB; it holds only public NBA stats, no logins or keys). The same file loads Neon, and it's published as a GitHub Release (a download attached to the repo, not stored in it). The README's Getting started then becomes: restore the snapshot (about a minute, no NBA.com needed), then top up the current season with `backfill --from <current season>` (a minute, the same path as the daily update). So a fresh clone doesn't depend on downloading 80 seasons from NBA.com, where one bad season or a block would stop it; if the top-up fails, it still has everything up to the snapshot date. The full backfill moves to a "rebuilding the data" section for maintainers.
 - Schedule the daily update (on the home machine) for mid-afternoon Perth time, after the last US games have finished. Add the SAM config for the AWS pieces and a **billing alert at $1**. The first deploy is by hand.
 
 **18. Automatic deploys** whenever code is merged to `main`.
 
-**19. Daily update.** A scheduled task on your laptop fetches the current season, upserts it, and clears the cache. Missed days catch up automatically.
+**19. Daily update.** A scheduled task on your laptop fetches the current season, upserts it, and clears the cache. Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
+- **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
+- Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
 
 **20. Polish.** A README with the diagram, accuracy score, cost per question, and an explanation of the safety measures.
 
