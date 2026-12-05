@@ -58,7 +58,7 @@ from nba_query_app.seasons import nba_today, season_for_date
 MAX_QUESTION_LENGTH = 500
 usage_log = logging.getLogger("nba_query_app.usage")
 # Seconds all of a question's AI calls may take together (with retries), so the
-# web version answers before API Gateway cuts the request off at 29 s.
+# web version answers before CloudFront stops waiting for it at 30 s.
 QUESTION_SECONDS = 25.0
 # A query that fails, or whose name search matches no player, goes back to the AI
 # with the reason this many times, if at least MIN_REPAIR_SECONDS are left.

@@ -12,6 +12,7 @@ A website where someone types a question like *"Who scored the most points in Ma
 Decisions:
 - **Data:** every player's stats for every **official, competitive game**, plus season totals, for the **full history from 1946-47** to today. That means regular season, NBA Cup final (from 2023-24), play-in (from 2019-20) and playoffs. Exhibitions (All-Star, Rising Stars, preseason) are excluded by design. Source: stats.nba.com only. Stats that weren't recorded in early seasons are stored as "not recorded" (NULL), and the AI must refuse or caveat questions about them.
 - **AWS setup tool:** AWS SAM.
+- **Where it runs:** Sydney, both AWS (`ap-southeast-2`) and Neon (decided 2026-12-05), since the owner and most visitors are in Australia. The Lambda and the database must share a region, because a question makes several database round trips.
 - **Frontend:** a plain webpage with no framework.
 - **Access:** anyone can use it, with a limit on how often each visitor can ask.
 
@@ -37,7 +38,7 @@ Decisions:
 | 14 | Accuracy test | Done: 40 questions with hand-checked SQL; 40/40 (33/39 on the first run), see `spikes/FINDINGS.md` |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
 | 16 | Webpage | Done: `web/`, served locally with the API |
-| 17 | Neon setup and first AWS deploy | Next |
+| 17 | Neon setup and first AWS deploy | In progress: AWS and Neon accounts (Sydney), Lambda entry point, data rebuilt and checked, snapshots |
 | 18 | Automatic deploys | |
 | 19 | Daily update | |
 | 20 | Polish | |
@@ -48,9 +49,9 @@ Decisions:
 | Term | What it means here |
 |---|---|
 | **Lambda** | AWS runs the app's Python code only when a request comes in. It costs nothing when idle, and the free allowance covers a hobby project. |
-| **API Gateway** | The public web address that forwards requests to the Lambda. It can also cap how many requests come in per second. |
+| **Function URL** | A Lambda function's own web address, at no extra cost. CloudFront sends `/api/...` requests to it. **Origin access control** makes CloudFront sign each request, and AWS refuses any request it didn't sign, so only CloudFront can call the Lambda. |
 | **S3** | AWS file storage. It holds the webpage files (HTML/JS). |
-| **CloudFront** | AWS's content delivery network. It serves the webpage quickly and sends `/api/...` requests to the backend, so everything sits under one web address. |
+| **CloudFront** | AWS's content delivery network. It serves the webpage quickly and sends `/api/...` requests to the backend, so everything sits under one web address. It also tells the backend each visitor's IP address (the `CloudFront-Viewer-Address` header), for the per-visitor limit. |
 | **SSM Parameter Store** | A free, secure place in AWS for secrets like the Gemini API key and the database password. They never go into the code or the browser. |
 | **SAM** | A config file (YAML) that describes all the AWS pieces, so one command builds them all and the setup is repeatable. This is "infrastructure as code". |
 | **Neon** | A free hosted Postgres database. It goes to sleep when unused and wakes in under a second on the next request. |
@@ -65,7 +66,7 @@ Decisions:
 | **Upsert** | "Insert, or update if it already exists." Loading the same data twice therefore never creates duplicates. |
 | **Eval / test set** | Questions whose right answer is already known (40 in the accuracy test). The app is run on them to get a score. |
 | **Spike** | A quick throwaway experiment to answer "does this even work?" before building on it. |
-| **NAT gateway / WAF / Secrets Manager** | AWS products that would cost money every month. The plan avoids all three. |
+| **NAT gateway / WAF / Secrets Manager / API Gateway** | AWS products that would cost money (API Gateway once its 12-month free allowance ends). The plan avoids all four. |
 
 ---
 
@@ -77,11 +78,11 @@ Visitor's browser
    ▼
 CloudFront ──► S3 (the webpage files)
    │
-   └─ /api/ask ──► API Gateway (caps request rate) ──► Lambda (the Python backend)
-                                                         ├─► reads secrets from SSM
-                                                         ├─► asks Gemini to write SQL
-                                                         ├─► runs SQL on Neon Postgres
-                                                         └─► asks Gemini to phrase the answer from the rows
+   └─ /api/... ──► function URL (only CloudFront may call it) ──► Lambda (the Python backend)
+                                                                    ├─► reads secrets from SSM
+                                                                    ├─► asks Gemini to write SQL
+                                                                    ├─► runs SQL on Neon Postgres
+                                                                    └─► asks Gemini to phrase the answer from the rows
 
 On a home machine:
   one time:   history download ──► stats.nba.com (1946-47 to today) ──► database
@@ -215,15 +216,19 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.
-- Export that fresh database as a **snapshot** (a compressed `pg_dump` of the `nba` schema, about 28 MB; it holds only public NBA stats, no logins or keys). The same file loads Neon, and it's published as a GitHub Release (a download attached to the repo, not stored in it). The README's Getting started then becomes: restore the snapshot (about a minute, no NBA.com needed), then top up the current season with `backfill --from <current season>` (a minute, the same path as the daily update). So a fresh clone doesn't depend on downloading 80 seasons from NBA.com, where one bad season or a block would stop it; if the top-up fails, it still has everything up to the snapshot date. The full backfill moves to a "rebuilding the data" section for maintainers.
-- Run the web API on Lambda through an adapter (Mangum), create the `nba_api` login on Neon, and pass the visitor's real IP address through CloudFront (otherwise every visitor looks like CloudFront and shares one limit). Make sure that address can't be faked by calling API Gateway directly: CloudFront adds a secret header, and the API refuses requests without it. Turn on API Gateway's own request-rate cap as a second layer. `VISITOR_HASH_KEY` goes in SSM with the other secrets.
-- Schedule the daily update (on the home machine) for mid-afternoon Perth time, after the last US games have finished. Add the SAM config for the AWS pieces and a **billing alert at $1**. The first deploy is by hand.
+- Done (2026-12-05): the rebuild matched the old database row for row, except one birth date NBA.com had changed between lookups (Jazian Gortman's), and the data-quality report found nothing unexplained. (The old database had been reloaded from 2015-16 on the same afternoon, so for those seasons the comparison couldn't show corrections; there were none before.)
+- Export that fresh database as a **snapshot** (`db/snapshot.py`: every row of the nba tables as compressed CSV in one zip, 26 MB; it holds only public NBA stats, no logins or keys). Decided 2026-12-05: plain Python rather than `pg_dump`, because restoring a dump needs Postgres's own tools (not installed on a new machine), and a dump also carries table definitions, which would compete with the migrations; the snapshot holds rows only and records the migration it was taken at. The same file loads Neon, and it's published as a GitHub Release (a download attached to the repo, not stored in it), always named `nba-snapshot.zip`, so `restore` with no file downloads the latest. The README's Getting started then becomes: restore the snapshot (about a minute, no NBA.com needed), then top up with the backfill command `restore` prints, from the snapshot's season (a minute, the same path as the daily update). So a fresh clone doesn't depend on downloading 80 seasons from NBA.com, where one bad season or a block would stop it; if the top-up fails, it still has everything up to the snapshot date. The full backfill moves to a "rebuilding the data" section for maintainers.
+- Run the web API on Lambda through an adapter (Mangum, `api/lambda_handler.py`), reached through its function URL behind CloudFront, not API Gateway (see Trade-offs). CloudFront signs each request (origin access control) and AWS refuses any it didn't sign, so nobody can go round CloudFront; the webpage sends the SHA-256 hash of each question it posts, which AWS requires for a signed POST.
+- The visitor's real IP address comes from CloudFront's `CloudFront-Viewer-Address` header (`BEHIND_CLOUDFRONT`), since the connecting address is CloudFront's own (otherwise every visitor shares one limit). On the first deploy, check that a visitor can't forge it by sending that header themselves.
+- The secrets (both database URLs, `VISITOR_HASH_KEY`, `GEMINI_API_KEY`) go in SSM Parameter Store, encrypted; the Lambda reads them on its first request. Create the `nba_api` login on Neon.
+- Schedule the daily update (on the home machine) for mid-afternoon Perth time, after the last US games have finished. Add the SAM config for the AWS pieces. A **zero-spend budget** (an email at the first cent, since the project is meant to cost nothing) was set up with the account on 2026-12-05. The first deploy is by hand.
 
 **18. Automatic deploys** whenever code is merged to `main`.
 
 **19. Daily update.** A scheduled task on the home machine fetches the current season, upserts it, and so retires the saved answers (new data means a new data version). Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
 - Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
+- Birth dates are looked up once per player, so a later correction on NBA.com never arrives (Jazian Gortman's changed between two lookups on 2026-12-05). Re-check recent players' birth dates now and then.
 
 **20. Polish.** A README with the diagram, accuracy score, cost per question, and an explanation of the safety measures.
 
@@ -234,6 +239,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 ## Trade-offs
 - **One database for everything.** Rate limits and the cache go in the same Postgres as the stats, in their own `app` schema with their own login: simpler than another service. Downside: even a cached answer wakes Neon, which takes under a second. Logs go to the AWS log store (CloudWatch), one line per request.
+- **A Lambda function URL behind CloudFront, not API Gateway** (decided 2026-12-05). API Gateway's free allowance lasts only 12 months, then costs about US$1 per million requests; a function URL costs nothing beyond Lambda's always-free allowance, and AWS itself refuses requests that don't come through CloudFront. Downsides: no built-in requests-per-second cap (the per-visitor and daily limits remain, and Lambda's limit on how many copies run at once caps a flood), and the webpage must send a hash of each question. The time limit on a request becomes CloudFront's wait for the API, 30 seconds, which the 25-second budget per question fits under.
 - **Upload the code as a zip, not a Docker image.** Simpler on AWS. Docker is still used locally and in testing.
 - **Season totals are calculated from game rows.** They always match the game data; rare edge cases may differ slightly from NBA.com.
 - **Answers are phrased by a second AI call.** Plain-English answers are much friendlier than a bare table, but every question takes at least two AI calls, which uses the free allowance twice as fast. The cache and the rate limits keep that in check. The phrasing call sees only the result rows, so it can't add facts from the AI's memory.
@@ -245,4 +251,4 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Every push and pull request: the code-style check and all tests pass in GitHub Actions.
 - Safety: the "try to break it" tests pass, *and* the database itself rejects writes from the read-only user.
 - Accuracy: the eval score is recorded in the README.
-- Full run-through: ask questions in the browser, locally and on the live site. Check that the logs show token counts and cost, that the next morning's data includes last night's games, and that the $1 billing alert exists.
+- Full run-through: ask questions in the browser, locally and on the live site. Check that the logs show token counts and cost, that the next morning's data includes last night's games, and that the zero-spend budget exists.

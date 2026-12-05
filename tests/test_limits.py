@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
-from nba_query_app.api.limits import count_ai_question, count_visitor, visitor_id
+from nba_query_app.api.limits import (
+    count_ai_question,
+    count_visitor,
+    viewer_address,
+    visitor_id,
+)
 
 ConnectAs = Callable[[str], psycopg.Connection]
 KEY = "test-key"
@@ -90,3 +95,22 @@ def test_old_counts_are_deleted(api: psycopg.Connection) -> None:
     count_ai_question(api, per_day=1, at=datetime(2026, 12, 5, tzinfo=UTC))
 
     assert api.execute("SELECT bucket FROM app.rate_limits").fetchall() == [("ai",)]
+
+
+@pytest.mark.parametrize(
+    ("header", "ip"),
+    [
+        ("198.51.100.10:46532", "198.51.100.10"),  # AWS's example
+        (" 198.51.100.10:46532 ", "198.51.100.10"),
+        ("2001:db8:1234:5678::1:46532", "2001:db8:1234:5678::1"),  # port after the last colon
+        ("[2001:db8::1]:443", "2001:db8::1"),
+        ("2001:0DB8:0000:0000:0000:0000:0000:0001:443", "2001:db8::1"),
+    ],
+)
+def test_viewer_address_is_the_ip_without_the_port(header: str, ip: str) -> None:
+    assert viewer_address(header) == ip
+
+
+@pytest.mark.parametrize("header", [None, "", "not an address", "198.51.100:80", ":443"])
+def test_viewer_address_that_isnt_an_address_is_none(header: str | None) -> None:
+    assert viewer_address(header) is None

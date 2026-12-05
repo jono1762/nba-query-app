@@ -30,13 +30,16 @@ On a home machine:  stats.nba.com ──► ingest/ (download, clean up, load) �
 ```
 
 Today it all runs locally (Postgres in Docker), with the API serving the webpage
-too. The plan is AWS Lambda for the API, S3 and CloudFront for the webpage, and Neon
-for Postgres (PLAN step 17).
+too. The plan (PLAN step 17), all in Sydney: S3 and CloudFront for the webpage; AWS
+Lambda for the API (`api/lambda_handler.py`), which CloudFront reaches at the
+function's own web address (its function URL), signing each request so that AWS
+refuses anyone else; and Neon for Postgres.
 
 ## A question, start to finish
 
 1. **Limits** (`api/limits.py`). Each visitor (their IP address, or its /64 block for
-   IPv6, stored only as a keyed hash) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
+   IPv6, stored only as a keyed hash; on AWS, the address CloudFront reports, since
+   every request arrives from CloudFront) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
    many seconds to wait.
 2. **Saved answer** (`api/cache.py`). The same question, ignoring case, accents and
    end punctuation, asked earlier the same day with the same data, is answered from
@@ -74,7 +77,7 @@ for Postgres (PLAN step 17).
 
 So a new question takes two AI calls (three if the query is repaired, one more if
 the answer is retried), and a repeated one takes none. All of a question's AI
-calls share a 25-second budget, under API Gateway's 29-second cutoff.
+calls share a 25-second budget, under the 30 seconds CloudFront waits for the API.
 
 ## Safety: why the AI's SQL can't do harm
 
@@ -122,6 +125,11 @@ code's, not the AI's.
 - **Data-quality checks** (`quality.py`) report impossible values, totals that
   don't add up, and mismatches with well-known official figures (Kareem's 38,387
   points), with known exceptions listed and explained.
+- **Snapshots** (`db/snapshot.py`): every row in one 26 MB zip, published as a
+  GitHub release. A new database (local or Neon) restores it in about a minute, then
+  the backfill adds the games since, so setting up never depends on downloading 80
+  seasons from stats.nba.com. A full rebuild from stats.nba.com reproduced the
+  database row for row.
 
 ## Key decisions
 

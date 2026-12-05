@@ -10,7 +10,7 @@ each again, until one replies or the time budget runs out:
 - anything else (e.g. a blocked reply) is raised straight away.
 Each try gets at most ATTEMPT_SECONDS, and none starts with less than
 MIN_ATTEMPT_SECONDS of the caller's `timeout` left, so the web version can still
-answer before API Gateway cuts the request off at 29 s.
+answer before CloudFront stops waiting for it at 30 s.
 """
 
 import math

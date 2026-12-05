@@ -17,6 +17,11 @@ A visitor is their IP address (`visitor_id`), with two adjustments:
 - only a keyed hash (HMAC) is stored, never the address. The key is a setting kept
   outside the database (VISITOR_HASH_KEY), so the stored hashes can't be turned back
   into addresses by trying all 4 billion IPv4 ones, as a plain hash could.
+On AWS every request reaches the API through CloudFront, so the connecting address
+is CloudFront's own; the visitor's is in the CloudFront-Viewer-Address header
+(`viewer_address`). Only CloudFront can reach the Lambda there (AWS refuses requests
+CloudFront didn't sign), so the header can be trusted; locally, where anyone could
+send it, it's ignored (see BEHIND_CLOUDFRONT in app.py).
 `conn` is the API's login (role nba_api), in autocommit mode, so each count is
 saved at once.
 """
@@ -41,6 +46,24 @@ class Count:
     requests: int  # in this window, including this one
     allowed: bool  # requests <= the limit
     retry_after: int  # seconds until the window ends and the count starts again
+
+
+# Added by CloudFront (through an origin request policy): the visitor's IP and port.
+VIEWER_ADDRESS_HEADER = "cloudfront-viewer-address"
+
+
+def viewer_address(header: str | None) -> str | None:
+    """The visitor's IP from a CloudFront-Viewer-Address value, or None if it's
+    missing or not an address. The value is the IP, a colon and the port
+    ('198.51.100.10:46532'), so the port is whatever follows the last colon; an IPv6
+    address may also come in brackets ('[2001:db8::1]:46532')."""
+    if not header:
+        return None
+    host = header.strip().rpartition(":")[0].removeprefix("[").removesuffix("]")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return None
 
 
 def visitor_id(ip_address: str, key: str) -> str:
