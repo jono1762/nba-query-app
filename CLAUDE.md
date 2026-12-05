@@ -17,11 +17,10 @@ Built so far:
 - data-quality checks
 - SQL safety checker, and a runner that runs checked SQL as the read-only user
 - Gemini client, AI instructions, and the two-call flow that answers a question, with a command-line version
-
 - retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
+- accuracy test: questions with hand-checked SQL, scored against the real app
 
 Not built yet:
-- accuracy eval
 - API and frontend
 - AWS deploy
 
@@ -45,6 +44,7 @@ uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] 
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (up to 2 calls from the free allowance)
+uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 39 questions
 ```
 
 The backfill makes real requests to stats.nba.com (about 340 for the full history, two per season and season type, roughly 10 minutes). Run it only when data is actually needed.
@@ -128,6 +128,8 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 - Questions are whitespace-collapsed and stripped of accents ("Dončić" becomes "Doncic", matching the stored names); empty ones or ones over 500 characters fail without an AI call.
 - `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result).
 
+**Accuracy test** (`accuracy.py`, questions in `accuracy_cases.py`). Each `Case` has a question, a kind (for seeing which kinds fail) and a hand-checked correct query (`None` means the app should refuse). Both run against the real database each time, so answers never go stale and "this season" works; no frozen copy. `grade` checks two things: the rows (the app's rows hold the correct query's values in the same order; extra columns and later rows are fine; numbers within rounding; `any_of` for a team's abbreviation or name) and the answer (states the first row's values, isn't `UNGROUNDED_ANSWER`, has `answer_includes` and none of `answer_excludes`). Correct queries return only the deciding values, are regular season unless asked otherwise (as the AI is told), and mustn't repeat a worked example from `prompt.py`. A test runs every correct query through the safety checker on the empty schema. Results go to `accuracy_results/` (git-ignored).
+
 **The AI's instructions** (`query/prompt.py`).
 - Writing SQL: `sql_instructions(describe_schema(conn))` is the system prompt: rules, basketball definitions and five worked examples (written in `prompt.py`), then every `ALLOWED_TABLES` table and column with its COMMENT, read from the database, then `nba.stat_tracked_since` (when each stat was recorded, so early-season questions are refused without a query). `sql_request(question, QuestionContext)` adds today's date, the current season and `meta.latest_game_date`. The reply follows `SQL_REPLY_SCHEMA`: `{answerable, reason, sql}`.
 - Phrasing the answer: `ANSWER_INSTRUCTIONS` plus `answer_request(question, sql, result, note)`, which gives the model the rows (at most `ANSWER_MAX_ROWS`), the first call's `reason` as a note (so "Assuming LeBron James" reaches the answer) and nothing else, and tells it to use only the rows.
@@ -161,7 +163,7 @@ Consequences of this setup:
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
 - **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
-- **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy eval runs only when triggered by hand.
+- **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.
 

@@ -187,7 +187,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **14. Accuracy test.**
 - About 30 questions with known correct answers, plus about 6 the app *should refuse* (including stats asked about before they were recorded).
-- They run against a frozen copy of a few seasons, so the correct answers never change. The output is a score like "27/30".
+- Decided (2026-12-05): each question comes with a hand-checked correct SQL query, and both it and the app run against the real database, so the right answer is worked out fresh each run. That replaced the planned frozen copy of a few seasons: answers can't go stale, "this season" questions work, and it covers the full history without a second database to maintain. The output is a score like "27/30".
 - Each answer is checked twice: are the result rows right, and does the plain-English answer say only what the rows show?
 - Note which kinds of question fail (wrong table, misread stat, multi-step logic), since that decides what to improve: the instructions and examples, or an agent loop (see step 12).
 - It runs only when triggered by hand, to save the free AI allowance.
@@ -217,7 +217,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - **Upload the code as a zip, not a Docker image.** Simpler on AWS. Docker is still used locally and in testing.
 - **Season totals are calculated from game rows.** They always match the game data; rare edge cases may differ slightly from NBA.com.
 - **Answers are phrased by a second AI call.** Plain-English answers are much friendlier than a bare table, but every question takes at least two AI calls, which uses the free allowance twice as fast. The cache and the rate limits keep that in check. The phrasing call sees only the result rows, so it can't add facts from the AI's memory.
-- **Accuracy is tested on frozen data.** That keeps the score repeatable. Live data is checked in steps 7 and 19.
+- **Accuracy is tested on the live data, against correct queries.** Nothing to keep in sync, and answers never go stale. The cost: a correct query can itself be wrong, so each was checked against official figures where known, and the score can shift slightly as new games arrive.
 - **Full history, with gaps.** Going back to 1946-47 means many stats are "not recorded" for older games. The cost is extra AI rules and tests (steps 7, 13, 14) and storage: 286 MB with team box scores, about 56% of Neon's free 0.5 GB. Check the real limit in step 17.
 - **Downloads run from a home machine,** because of stats.nba.com's block on cloud servers. The website itself is fully in the cloud.
 
