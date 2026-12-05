@@ -1,7 +1,7 @@
 """Download seasons from stats.nba.com and load them into the database.
 
-Used for the one-time history download and, later, the daily update (which is
-just this command for the current season).
+Used for the history download and for topping up a database; the daily update
+(ingest/update.py) uses its fetch_season and load_season for the current season.
 
 Each season and season type is fetched (the player-level and the team-level log:
 two requests), converted and saved on its own, in one transaction. If the run
@@ -32,7 +32,7 @@ from nba_query_app.db.target import add_neon_option, admin_url
 from nba_query_app.ingest.cup import cup_rounds, final_only
 from nba_query_app.ingest.fetch import SEASON_TYPES, fetch_league_game_log
 from nba_query_app.ingest.load import LoadResult, load_batch, load_cup_rounds
-from nba_query_app.ingest.normalize import CLEANUP_RULES, normalize_league_game_log
+from nba_query_app.ingest.normalize import CLEANUP_RULES, Batch, normalize_league_game_log
 from nba_query_app.ingest.player_details import refresh_player_details
 from nba_query_app.quality import report, run_checks
 from nba_query_app.seasons import (
@@ -53,6 +53,17 @@ SEASON_TYPE_CHOICES = {
     "playoffs": ("Playoffs",),
     "all": SEASON_TYPES,
 }
+
+
+@dataclass(frozen=True)
+class FetchedSeason:
+    """One season and season type, downloaded and converted, ready to load."""
+
+    season: str
+    season_type: str
+    batch: Batch
+    cup_rounds: dict[str, str]  # NBA Cup games' rounds (only for "NBA Cup Final")
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -83,37 +94,69 @@ def backfill(
     which the order of SEASON_TYPES guarantees within each season.
     """
     results = []
-    jobs = [
+    for index, (season, season_type) in enumerate(jobs(seasons, season_types)):
+        if index:
+            sleep(pause_seconds)  # be polite to stats.nba.com
+        fetched = fetch_season(
+            season, season_type, fetch=fetch, pause_seconds=pause_seconds, sleep=sleep
+        )
+        results.append(load_season(conn, fetched, log=log))
+    return results
+
+
+def jobs(seasons: Sequence[str], season_types: Sequence[str]) -> list[tuple[str, str]]:
+    """Each (season, season type) to fetch, in loading order, skipping season types
+    that didn't exist yet."""
+    return [
         (season, season_type)
         for season in seasons
         for season_type in season_types
         if season_type_existed(season, season_type)
     ]
-    for index, (season, season_type) in enumerate(jobs):
-        if index:
-            sleep(pause_seconds)  # be polite to stats.nba.com
-        started = time.perf_counter()
-        response = fetch(season, season_type, "player")
-        sleep(pause_seconds)
-        team_response = fetch(season, season_type, "team")
-        rounds = {}
-        if season_type == "NBA Cup Final":
-            rounds = cup_rounds(response)
-            response, team_response = final_only(response), final_only(team_response)
-        batch = normalize_league_game_log(response, team_response)
-        loaded = load_batch(conn, batch)
-        rounds_changed = load_cup_rounds(conn, rounds)
-        result = SeasonResult(season, season_type, len(batch.stats), loaded, batch.cleanups)
-        results.append(result)
-        cup_note = f", {len(rounds)} Cup games tagged ({rounds_changed} changed)" if rounds else ""
-        cleanup_note = "".join(f", {name}={n}" for name, n in sorted(batch.cleanups.items()))
-        log(
-            f"{season} {season_type:<14} {result.rows_fetched:>6} rows, "
-            f"{loaded.stats:>6} new/changed, {len(batch.team_stats)} team rows "
-            f"({loaded.team_stats} new/changed){cup_note}{cleanup_note}  "
-            f"({time.perf_counter() - started:.1f}s)"
-        )
-    return results
+
+
+def fetch_season(
+    season: str,
+    season_type: str,
+    *,
+    fetch: Callable[[str, str, str], dict[str, Any]] = fetch_league_game_log,
+    pause_seconds: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> FetchedSeason:
+    """Download the player-level and team-level logs (two requests) and convert them.
+    Raises FetchError or NormalizeError rather than returning partial data."""
+    started = time.perf_counter()
+    response = fetch(season, season_type, "player")
+    sleep(pause_seconds)
+    team_response = fetch(season, season_type, "team")
+    rounds = {}
+    if season_type == "NBA Cup Final":
+        rounds = cup_rounds(response)
+        response, team_response = final_only(response), final_only(team_response)
+    batch = normalize_league_game_log(response, team_response)
+    return FetchedSeason(season, season_type, batch, rounds, time.perf_counter() - started)
+
+
+def load_season(
+    conn: psycopg.Connection, fetched: FetchedSeason, *, log: Callable[[str], None] = print
+) -> SeasonResult:
+    """Load a fetched season and tag its NBA Cup games; logs one line."""
+    started = time.perf_counter()
+    batch, rounds = fetched.batch, fetched.cup_rounds
+    loaded = load_batch(conn, batch)
+    rounds_changed = load_cup_rounds(conn, rounds)
+    result = SeasonResult(
+        fetched.season, fetched.season_type, len(batch.stats), loaded, batch.cleanups
+    )
+    cup_note = f", {len(rounds)} Cup games tagged ({rounds_changed} changed)" if rounds else ""
+    cleanup_note = "".join(f", {name}={n}" for name, n in sorted(batch.cleanups.items()))
+    seconds = fetched.seconds + time.perf_counter() - started
+    log(
+        f"{fetched.season} {fetched.season_type:<14} {result.rows_fetched:>6} rows, "
+        f"{loaded.stats:>6} new/changed, {len(batch.team_stats)} team rows "
+        f"({loaded.team_stats} new/changed){cup_note}{cleanup_note}  ({seconds:.1f}s)"
+    )
+    return result
 
 
 def season_type_existed(season: str, season_type: str) -> bool:

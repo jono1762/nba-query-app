@@ -139,3 +139,41 @@ def test_player_info_retries_real_failures() -> None:
     sleeps = []
     assert fetch_player_info(893, request=fake, sleep=sleeps.append) == GOOD
     assert sleeps == [5.0]
+
+
+def test_an_attempt_over_its_deadline_is_retried_then_given_up() -> None:
+    import threading
+
+    release = threading.Event()  # the stuck requests finish only when the test ends
+    calls = []
+
+    def stuck(season: str, season_type: str, level: str, timeout: float) -> dict:
+        calls.append(season)
+        release.wait(5)
+        return GOOD
+
+    try:
+        with pytest.raises(FetchError, match="no complete response within 0.05s"):
+            fetch_league_game_log(
+                "2026-27", "Playoffs", request=stuck, sleep=lambda s: None, deadline=0.05
+            )
+        assert len(calls) == 3  # every attempt was cut off, not just the first
+    finally:
+        release.set()
+
+
+def test_a_slow_attempt_within_its_deadline_succeeds() -> None:
+    import time
+
+    def slow(season: str, season_type: str, level: str, timeout: float) -> dict:
+        time.sleep(0.01)
+        return GOOD
+
+    assert fetch_league_game_log("2026-27", "Playoffs", request=slow, deadline=5) == GOOD
+
+
+def test_errors_inside_the_deadline_thread_are_handled_as_usual() -> None:
+    fake = FakeRequests(requests.ConnectionError("down"), GOOD)
+    sleeps: list[float] = []
+    assert fetch_league_game_log("2026-27", "Playoffs", request=fake, sleep=sleeps.append) == GOOD
+    assert sleeps == [5.0]

@@ -11,8 +11,8 @@ The data covers every official game since 1946-47 (regular season, play-in, play
 and the NBA Cup final), about 1.5 million player box-score rows, with player
 details such as position, height, college and draft. The site runs on AWS (Lambda
 and CloudFront, in Sydney) with the database on Neon, at no monthly cost, and every
-merge to `main` is tested and deployed automatically. A scheduled daily data update
-is in progress; until then the data is topped up by hand.
+merge to `main` is tested and deployed automatically. New games are added every
+afternoon, Perth time, by a scheduled update.
 
 How it works, from a question's path to the safety layers: `docs/ARCHITECTURE.md`.
 The build plan, with the decisions and trade-offs behind it: `docs/PLAN.md`.
@@ -96,6 +96,53 @@ so they don't touch your data.
 
 A whole season is two requests (player and team logs). Reruns are safe: unchanged
 rows are skipped.
+
+**The daily update** brings the current season up to date on Neon (the live site's
+database) and, if its container is running, the local database, from one download:
+
+```bash
+uv run --env-file .env python -m nba_query_app.ingest.update   # about a minute
+```
+
+It also adds new players' details, re-checks a thirtieth of the season's birth dates
+each day (NBA.com sometimes corrects one), and runs the data-quality report. It's
+quiet on a normal day. If something needs a person (a download or load failed,
+Neon couldn't be reached, or the report found something not already explained), it
+shows a Windows notification and exits with status 1. Nothing is loaded unless
+every download worked. When run by the schedule, a problem that may clear up by
+itself (NBA.com or Neon not answering) gets one more try an hour later, and only
+notifies if that fails too.
+
+To run it every day (Windows with WSL; stats.nba.com blocks cloud servers, so it
+runs on a home PC):
+
+```bash
+scripts/schedule_update.sh            # a Windows scheduled task: daily, and at sign-in
+scripts/schedule_update.sh --at 17:30 # the same, at a local time you choose
+scripts/schedule_update.sh --remove   # delete it
+uv run python -m nba_query_app.notify # check notifications reach you
+```
+
+The task runs `scripts/daily_update.sh` hidden, as you, while you're signed in to
+Windows: daily at 4 pm Perth time, a couple of hours after the last US games end
+all year (3 or 4 am in New York; the script converts it to your PC's time zone),
+and 5 minutes after each sign-in, so the data catches up whenever the PC is on. If
+the PC is off or asleep at the daily time, it runs as soon as it's back, and a day
+missed is caught up by the next run (each run fetches the whole season).
+
+It updates once a day, from 4 pm Perth, and never earlier in the day, even after a
+missed day: the night's games may still be in progress, and half a night would be
+out of date within hours. So a sign-in before 4 pm, or after that day's update has
+worked, stops at once, with no requests to NBA.com. A missed day is caught up by the
+next update. The time of the last update that loaded the live site's data is kept in
+`logs/last-update.txt`. Run by hand, the update always runs. Perth has no daylight saving; on a PC whose time zone has it, the
+run moves by an hour when the clocks change (run the script again to re-sync).
+
+If Docker Desktop is running, the script starts the local database's container
+when it isn't already up, and stops it again afterwards. If Docker Desktop isn't
+running, only the local database is skipped. Its output goes to
+`logs/daily-update.log` (the last 5,000 lines); Windows' Task Scheduler app shows
+when it last ran and its result.
 
 The same commands work on Neon, the hosted database the live site uses: set
 `NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.
@@ -336,6 +383,7 @@ src/nba_query_app/   application code (db/: migrations runner and data snapshots
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
                      terminal.py: command-line output that never lags behind,
+                     notify.py: Windows notifications for the daily update,
                      query/: SQL safety checker, read-only query runner, the AI's
                      instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,
@@ -347,7 +395,8 @@ src/nba_query_app/   application code (db/: migrations runner and data snapshots
 web/                 the webpage (HTML, CSS, JavaScript; no framework)
 template.yaml        every AWS piece (SAM); samconfig.toml: deploy settings
 deploy/              the roles GitHub Actions deploys with (set up once)
-scripts/             build_lambda.sh (the Lambda package), deploy.sh
+scripts/             build_lambda.sh (the Lambda package), deploy.sh, the daily
+                     update's daily_update.sh and schedule_update.sh
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests
 docs/ARCHITECTURE.md how it works: a question's path, the safety layers, the data

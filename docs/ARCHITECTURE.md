@@ -26,7 +26,8 @@ Postgres
    ├─ nba schema   the stats (games, box scores, players, views)
    └─ app schema   the API's rate-limit counters and saved answers
 
-On a home machine:  stats.nba.com ──► ingest/ (download, clean up, load) ──► nba schema
+On a home PC, daily: stats.nba.com ──► ingest/ (download, clean up, load) ──► nba schema
+                     (Windows scheduled task; a Windows notification if it needs a look)
 ```
 
 It runs locally (Postgres in Docker, with the API serving the webpage too) and on
@@ -133,6 +134,13 @@ code's, not the AI's.
   the backfill adds the games since, so setting up never depends on downloading 80
   seasons from stats.nba.com. A full rebuild from stats.nba.com reproduced the
   database row for row.
+- **Daily update** (`ingest/update.py`): every day (4 pm Perth time) and at each sign-in, a
+  Windows scheduled task on a home PC downloads the current season once and loads it into Neon (and the local
+  database), adds new players, re-checks a thirtieth of the season's birth dates and
+  runs the quality checks: once a day from 4 pm Perth, never earlier (other runs
+  stop at once), so a night is never half loaded. Nothing is loaded unless every download worked. It's
+  silent on a normal day and shows a Windows notification when something needs a
+  person (after one retry an hour later, if NBA.com or Neon wasn't answering). New data raises the data version, so saved answers renew themselves.
 
 ## Key decisions
 
