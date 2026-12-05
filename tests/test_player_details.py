@@ -14,6 +14,7 @@ from nba_query_app.ingest.player_details import (
     normalize_player_index,
     parse_birth_date,
     parse_height,
+    recheck_birth_dates,
     refresh_player_details,
 )
 
@@ -197,3 +198,71 @@ def test_placeholder_birth_dates_are_not_recorded(players: psycopg.Connection, i
 
     assert details_row(players, WILT)[2:] == (None, True)  # looked up; treated as no record
     assert (result.birth_dates_found, result.placeholder_birth_dates) == (1, 1)
+
+
+# --- Re-checking ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def season_players(nba_data: NbaData) -> psycopg.Connection:
+    """Players 30, 31 and 60 played in 2026-27 (30 and 60 share a re-check day), 90 only
+    in 2000-01; all were looked up before, with the birth dates below."""
+    nba_data.game("0022600001", "2026-27")
+    nba_data.game("0020000001", "2000-01")
+    for player_id in (30, 31, 60):
+        nba_data.stats("0022600001", player_id, 1, won=True)
+    nba_data.stats("0020000001", 90, 1, won=True)
+    nba_data.conn.execute(
+        "INSERT INTO nba.player_details (player_id, birth_date, birth_date_checked) "
+        "SELECT player_id, '2003-04-14', true FROM nba.players"
+    )
+    return nba_data.conn
+
+
+def day_for_slot(slot: int) -> date:
+    """A date whose re-check share is the players whose ID leaves this remainder."""
+    day = date(2026, 12, 1)
+    return date.fromordinal(day.toordinal() + (slot - day.toordinal()) % 30)
+
+
+def test_recheck_looks_up_todays_share_of_the_seasons_players(
+    season_players: psycopg.Connection,
+) -> None:
+    asked: list[int] = []
+
+    def fetch_info(player_id: int) -> dict:
+        asked.append(player_id)
+        return info("2003-03-14T00:00:00" if player_id == 60 else "2003-04-14T00:00:00")
+
+    before = version(season_players)
+    changes = recheck_birth_dates(
+        season_players,
+        "2026-27",
+        day_for_slot(0),
+        fetch_info=fetch_info,
+        sleep=lambda s: None,
+        log=lambda line: None,
+    )
+
+    assert asked == [30, 60]  # not 31 (another day), not 90 (not this season)
+    assert [(c.player_id, c.old, c.new) for c in changes] == [
+        (60, date(2003, 4, 14), date(2003, 3, 14))
+    ]
+    assert details_row(season_players, 60)[2] == date(2003, 3, 14)
+    assert version(season_players) == before + 1  # once, for the one real change
+
+
+def test_recheck_never_removes_a_stored_birth_date(season_players: psycopg.Connection) -> None:
+    births = {30: None, 60: "1905-04-03T00:00:00"}  # no date now; NBA.com's placeholder
+    changes = recheck_birth_dates(
+        season_players,
+        "2026-27",
+        day_for_slot(0),
+        fetch_info=lambda player_id: info(births[player_id]),
+        sleep=lambda s: None,
+        log=lambda line: None,
+    )
+
+    assert changes == []
+    assert details_row(season_players, 30)[2] == date(2003, 4, 14)
+    assert details_row(season_players, 60)[2] == date(2003, 4, 14)

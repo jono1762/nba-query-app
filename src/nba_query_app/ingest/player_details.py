@@ -161,16 +161,34 @@ def players_needing_birth_dates(conn: psycopg.Connection) -> list[int]:
     return [player_id for (player_id,) in rows]
 
 
-def save_birth_date(conn: psycopg.Connection, player_id: int, birth_date: date | None) -> None:
-    """Record a looked-up birth date (None if the source has none), in its own transaction."""
+def save_birth_date(conn: psycopg.Connection, player_id: int, birth_date: date | None) -> bool:
+    """Record a looked-up birth date (None if the source has none), in its own
+    transaction. Returns whether the stored date changed; only then does the data
+    version go up (so saved answers are kept when a re-check finds the same date)."""
     with conn.transaction():
+        (old,) = conn.execute(
+            "SELECT birth_date FROM nba.player_details WHERE player_id = %s FOR UPDATE",
+            (player_id,),
+        ).fetchone()
         conn.execute(
             "UPDATE nba.player_details SET birth_date = %s, birth_date_checked = true "
             "WHERE player_id = %s",
             (birth_date, player_id),
         )
-        if birth_date is not None:
+        changed = old != birth_date
+        if changed:
             conn.execute(BUMP_VERSION)
+    return changed
+
+
+def looked_up_birth_date(
+    fetch_info: Callable[[int], dict[str, Any] | None], player_id: int
+) -> tuple[date | None, bool]:
+    """(birth date or None, whether NBA.com gave its placeholder for "unknown")."""
+    birth_date = parse_birth_date(fetch_info(player_id))
+    if birth_date is not None and is_placeholder_birth_date(birth_date):
+        return None, True
+    return birth_date, False
 
 
 @dataclass(frozen=True)
@@ -198,10 +216,8 @@ def refresh_player_details(
     found = placeholders = 0
     for index, player_id in enumerate(todo, start=1):
         sleep(pause_seconds)  # be polite to stats.nba.com
-        birth_date = parse_birth_date(fetch_info(player_id))
-        if birth_date is not None and is_placeholder_birth_date(birth_date):
-            birth_date = None
-            placeholders += 1
+        birth_date, placeholder = looked_up_birth_date(fetch_info, player_id)
+        placeholders += placeholder
         save_birth_date(conn, player_id, birth_date)
         found += birth_date is not None
         if index % 100 == 0 or index == len(todo):
@@ -210,6 +226,69 @@ def refresh_player_details(
                 f"{placeholders} placeholder(s) treated as not recorded"
             )
     return RefreshResult(changed, len(todo), found, placeholders)
+
+
+# Each day the daily update re-checks the birth dates of 1/RECHECK_DAYS of the
+# season's players, so each current player's is re-checked about once a month.
+RECHECK_DAYS = 30
+
+
+@dataclass(frozen=True)
+class BirthDateChange:
+    player_id: int
+    full_name: str
+    old: date | None
+    new: date
+
+
+def players_to_recheck(conn: psycopg.Connection, season: str, today: date) -> list[int]:
+    """Today's share of the players who played in `season` and were looked up before."""
+    with conn.transaction():
+        rows = conn.execute(
+            "SELECT d.player_id FROM nba.player_details d "
+            "WHERE d.birth_date_checked AND d.player_id %% %(days)s = %(slot)s "
+            "AND EXISTS (SELECT 1 FROM nba.player_game_stats s "
+            "JOIN nba.games g USING (game_id) "
+            "WHERE s.player_id = d.player_id AND g.season = %(season)s) "
+            "ORDER BY d.player_id",
+            {"days": RECHECK_DAYS, "slot": today.toordinal() % RECHECK_DAYS, "season": season},
+        ).fetchall()
+    return [player_id for (player_id,) in rows]
+
+
+def recheck_birth_dates(
+    conn: psycopg.Connection,
+    season: str,
+    today: date,
+    *,
+    fetch_info: Callable[[int], dict[str, Any] | None] = fetch_player_info,
+    pause_seconds: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+    log: Callable[[str], None] = print,
+) -> list[BirthDateChange]:
+    """Look up again the birth dates of today's share of the season's players (see
+    RECHECK_DAYS), since NBA.com sometimes corrects one after it was first looked up.
+    Returns the ones that changed. A lookup that now finds no date (or the placeholder)
+    never removes one already stored."""
+    todo = players_to_recheck(conn, season, today)
+    changes = []
+    for player_id in todo:
+        sleep(pause_seconds)  # be polite to stats.nba.com
+        birth_date, _ = looked_up_birth_date(fetch_info, player_id)
+        if birth_date is None:
+            continue
+        with conn.transaction():
+            old, name = conn.execute(
+                "SELECT d.birth_date, p.full_name FROM nba.player_details d "
+                "JOIN nba.players p USING (player_id) WHERE d.player_id = %s",
+                (player_id,),
+            ).fetchone()
+        if save_birth_date(conn, player_id, birth_date):
+            changes.append(BirthDateChange(player_id, name, old, birth_date))
+    log(f"Birth dates re-checked: {len(todo)}, {len(changes)} changed.")
+    for change in changes:
+        log(f"  {change.full_name}: {change.old} -> {change.new}")
+    return changes
 
 
 def main(argv: list[str] | None = None) -> None:
