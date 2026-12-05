@@ -675,6 +675,7 @@ Later the same day, after the NBA Cup final was found unanswerable (see
 |---|---|---|---|
 | 4 | 39/40 | 39/40 | rules: a game's teams and winner from `team_game_stats` (neutral sites have no home or away), and the NBA Cup champion |
 | 5 | 40/40 | 40/40 | rule: the box-score tables have no season_type, so always join `nba.games` |
+| 6 | 40/40 | 40/40 | (2026-12-06) a code review's fixes, including a stricter answer-figure check |
 
 - **The Cup final now passes:** the query finds the winner (Milwaukee) in the team
   rows, where before it looked through `home_team_id`/`away_team_id`, both NULL at
@@ -689,6 +690,7 @@ Later the same day, after the NBA Cup final was found unanswerable (see
   can drift between days, so the score is a snapshot, and rules work best when
   they name the trap (here, a table that lacks the column) rather than just the goal.
 - Run 5: 74 AI calls, $0.08 at paid rates, median 3.8 s and slowest 12.3 s a question.
+- Run 6: 74 AI calls (79 tries; the backup model answered some), $0.08 at paid rates, median 4.6 s and slowest 16.3 s a question. No answer fell back to the plain rows, so the stricter figure check cost nothing.
 
 Caveats on the score: the fixes were made after seeing these questions, so 40/40
 overstates how a new question would do (run 1's 33/39 is the fairer first look);

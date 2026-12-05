@@ -168,7 +168,7 @@ class FakeApp:
         self.answers = list(answers)
         self.questions: list[str] = []
 
-    def ask(self, question: str) -> Answer:
+    def ask(self, question: str, *, budget_from: float | None = None) -> Answer:
         self.questions.append(question)
         return self.answers.pop(0)
 

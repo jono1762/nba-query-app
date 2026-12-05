@@ -98,3 +98,22 @@ def test_running_again_changes_the_passwords_but_keeps_the_hash_key(
     assert ssm.values["/test/READER_DATABASE_URL"][0] != old_reader
     with pytest.raises(psycopg.OperationalError):
         psycopg.connect(old_reader).close()  # the old password no longer works
+
+
+def test_a_failed_save_leaves_that_password_unchanged(
+    db: psycopg.Connection, test_db_url: str, logins
+) -> None:
+    # Saved to SSM before it's set on Neon, so the live site keeps working.
+    ssm = FakeSsm()
+    set_up_logins(db, as_url(test_db_url), ssm.put, ssm.exists, "/test", logins)
+    old_api = ssm.values["/test/API_DATABASE_URL"][0]
+
+    def put(name: str, value: str, overwrite: bool) -> None:
+        if name.endswith("API_DATABASE_URL"):
+            raise SystemExit("Couldn't save it")
+        ssm.put(name, value, overwrite)
+
+    with pytest.raises(SystemExit):
+        set_up_logins(db, as_url(test_db_url), put, ssm.exists, "/test", logins)
+
+    psycopg.connect(old_api).close()  # still logs in

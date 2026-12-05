@@ -35,7 +35,15 @@ from typing import Any, Literal, Protocol
 
 import psycopg
 
-from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
+from nba_query_app.llm.client import (
+    NO_USAGE,
+    LlmClient,
+    LlmError,
+    LlmQuotaError,
+    LlmReply,
+    LlmUnavailableError,
+    Usage,
+)
 from nba_query_app.llm.prices import cost_usd
 from nba_query_app.names import strip_accents
 from nba_query_app.query.grounding import unsupported_figures
@@ -58,7 +66,8 @@ from nba_query_app.seasons import nba_today, season_for_date
 MAX_QUESTION_LENGTH = 500
 usage_log = logging.getLogger("nba_query_app.usage")
 # Seconds all of a question's AI calls may take together (with retries), so the
-# web version answers before CloudFront stops waiting for it at 30 s.
+# web version answers before CloudFront stops waiting for it at 30 s. The web API
+# counts them from when the request arrived (`budget_from`).
 QUESTION_SECONDS = 25.0
 # A query that fails, or whose name search matches no player, goes back to the AI
 # with the reason this many times, if at least MIN_REPAIR_SECONDS are left.
@@ -73,8 +82,10 @@ NAME_SEARCH = re.compile(r"full_name\s+I?LIKE\s+'%((?:[^'%]|'')+)%'", re.IGNOREC
 
 Status = Literal["answered", "refused", "failed"]
 # Why a question failed, so callers can react (the web API picks its HTTP status):
-# the question itself (empty or too long), the AI unreachable or out of allowance,
-# the AI's reply not in the agreed shape, or the query refused or failing.
+# the question itself (empty or too long), the AI unreachable or out of allowance
+# (worth trying again soon), the AI's reply unusable (not in the agreed shape,
+# blocked, cut off, or the request refused: trying again won't help), or the query
+# refused or failing.
 Failure = Literal["question", "ai_unavailable", "ai_reply", "query"]
 
 
@@ -98,7 +109,7 @@ class Answer:
 
 
 class Answerer(Protocol):
-    def ask(self, question: str) -> Answer: ...
+    def ask(self, question: str, *, budget_from: float | None = None) -> Answer: ...
 
 
 class TwoStepAnswerer:
@@ -116,8 +127,13 @@ class TwoStepAnswerer:
         self._instructions: str | None = None  # read from the database on first use
         self._partly: PartlyRecorded | None = None  # likewise
 
-    def ask(self, question: str) -> Answer:
+    def ask(self, question: str, *, budget_from: float | None = None) -> Answer:
+        """`budget_from` is when QUESTION_SECONDS starts counting (a time.perf_counter()
+        value): the web API passes when the request arrived, so the work before this
+        call (on a new Lambda instance, reading the settings and connecting to Neon)
+        counts too. Default: now."""
         started = time.perf_counter()
+        budget_start = started if budget_from is None else min(budget_from, started)
         # Stored names have no accents (names.py), so neither does the question the
         # AI sees: "Dončić" arrives as "Doncic".
         question = strip_accents(" ".join(question.split()))
@@ -134,7 +150,7 @@ class TwoStepAnswerer:
         calls: list[LlmReply] = []
 
         def time_left() -> float:
-            return QUESTION_SECONDS - (time.perf_counter() - started)
+            return QUESTION_SECONDS - (time.perf_counter() - budget_start)
 
         def finish(status: Status, text: str, **rest: Any) -> Answer:
             costs = [cost_usd(c.model, c.usage) for c in calls]
@@ -167,9 +183,8 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish(
-                    "failed", f"The AI couldn't be reached: {error}", failure="ai_unavailable"
-                )
+                text, failure = _llm_failure("The AI couldn't be reached", error)
+                return finish("failed", text, failure=failure)
 
             reply = _parse_sql_reply(calls[-1].text)
             if reply is None:
@@ -209,7 +224,10 @@ class TwoStepAnswerer:
         )
         # The answer may only use figures from what it was shown (grounding.py): the
         # question, SQL, note and rows. One retry if it doesn't, then a plain message.
-        prompt = answer_request(question, sql, result, note=note)
+        # The retry's answer is checked against the original request, not the retry's,
+        # which names the invented figures (repeating them mustn't make them pass).
+        shown = answer_request(question, sql, result, note=note)
+        prompt = shown
         for attempt in range(2):
             try:
                 calls.append(
@@ -218,14 +236,10 @@ class TwoStepAnswerer:
                     )
                 )
             except LlmError as error:
-                return finish(
-                    "failed",
-                    f"The AI couldn't phrase the answer: {error}",
-                    failure="ai_unavailable",
-                    **found,
-                )
+                text, failure = _llm_failure("The AI couldn't phrase the answer", error)
+                return finish("failed", text, failure=failure, **found)
             text = calls[-1].text.strip()
-            invented = unsupported_figures(text, [prompt])
+            invented = unsupported_figures(text, [shown])
             if not invented:
                 return finish("answered", text, **found)
             if attempt == 0 and time_left() >= MIN_REPAIR_SECONDS:
@@ -297,6 +311,17 @@ def log_usage(answer: Answer, models: list[str]) -> None:
             }
         )
     )
+
+
+def _llm_failure(unavailable: str, error: LlmError) -> tuple[str, Failure]:
+    """(text, failure) for an AI call that failed (`unavailable` begins the text when
+    it's worth trying again). Unreachable or out of allowance is
+    "ai_unavailable", worth trying again in a minute; anything else (a blocked or
+    cut-off reply, a request Gemini refused) is "ai_reply", since asking again would
+    get the same."""
+    if isinstance(error, LlmUnavailableError | LlmQuotaError):
+        return f"{unavailable}: {error}", "ai_unavailable"
+    return f"The AI's reply couldn't be used: {error}", "ai_reply"
 
 
 def _parse_sql_reply(text: str) -> tuple[bool, str, str] | None:

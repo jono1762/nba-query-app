@@ -10,8 +10,12 @@ Then it saves each login's connection string to SSM Parameter Store, encrypted
 (SecureString), as READER_DATABASE_URL and API_DATABASE_URL under SSM_PREFIX, where
 the Lambda reads them (api/lambda_handler.py). It also creates VISITOR_HASH_KEY
 there, a random key for hashing visitors' IP addresses, unless it already exists.
-The passwords go only to Neon and to SSM: nothing prints them or writes them to a
-file. Running it again changes both passwords and updates SSM to match.
+The passwords go only to Neon and to SSM: nothing prints them, and the file that
+hands each one to the `aws` command is private and deleted at once. Running it again
+changes both passwords and updates SSM to match. Each is saved to SSM before it's
+set on Neon, so a failed save (an expired `aws login`) changes nothing. The live API
+keeps working through a change: its open connections stay logged in, and when it
+can't open a new one it reads the settings from SSM again (api/app.py).
 
 GEMINI_API_KEY is added to SSM by hand (Systems Manager > Parameter Store), so the
 key never passes through here. Uses the `aws` command with your current login
@@ -69,14 +73,23 @@ def set_up_logins(
     for user, group, setting in logins:
         password = secrets.token_urlsafe(32)
         role_exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (user,)).fetchone()
-        verb = "ALTER" if role_exists else "CREATE"
-        conn.execute(
-            sql.SQL(verb + " ROLE {} LOGIN PASSWORD {}").format(
-                sql.Identifier(user), sql.Literal(password)
-            )
-        )
-        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(user)))
+        # Saved first: saving is what's likely to fail (an expired `aws login`), and
+        # then nothing has changed and the site keeps working.
         put(f"{prefix}/{setting}", login_url(owner_url, user, password), True)
+        try:
+            verb = "ALTER" if role_exists else "CREATE"
+            conn.execute(
+                sql.SQL(verb + " ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(user), sql.Literal(password)
+                )
+            )
+        except psycopg.Error as error:
+            raise SystemExit(
+                f"Saved {prefix}/{setting} but couldn't set {user}'s password on Neon "
+                f"({error}). Run this again: until then the site can't open new "
+                "connections as that login."
+            ) from error
+        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(user)))
         written.append(f"{prefix}/{setting}")
     key_name = f"{prefix}/{VISITOR_HASH_KEY}"
     if not exists(key_name):
@@ -93,10 +106,17 @@ def ssm_put(name: str, value: str, overwrite: bool) -> None:
     with tempfile.TemporaryDirectory() as folder:  # created readable by this user only
         path = Path(folder) / "request.json"
         path.write_text(json.dumps(request))
-        subprocess.run(
+        done = subprocess.run(
             ["aws", "ssm", "put-parameter", "--cli-input-json", f"file://{path}"],
-            check=True,
             capture_output=True,
+            text=True,
+        )
+    if done.returncode:
+        # aws's own message (e.g. an expired login); it never contains the value.
+        message = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "no details"
+        raise SystemExit(
+            f"Couldn't save {name} to SSM ({message}), so it wasn't changed. "
+            "Run this again (after `aws login` if that has expired)."
         )
 
 

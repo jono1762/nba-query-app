@@ -14,8 +14,111 @@ and CloudFront, in Sydney) with the database on Neon, at no monthly cost, and ev
 merge to `main` is tested and deployed automatically. New games are added every
 afternoon, Perth time, by a scheduled update.
 
-How it works, from a question's path to the safety layers: `docs/ARCHITECTURE.md`.
-The build plan, with the decisions and trade-offs behind it: `docs/PLAN.md`.
+## How it works
+
+A question takes two AI calls: one writes the SQL, the other words the answer from
+the rows that came back. Everything in between is ordinary code, so the answer can
+only use what the database returned.
+
+```mermaid
+flowchart TD
+    Q["A question from the webpage"] --> L{"Asked earlier today?"}
+    L -- "yes: the saved answer, no AI calls" --> A
+    L -- "new question" --> W["Gemini writes SQL, or says it can't be answered"]
+    W --> C["The safety checker reads the SQL"]
+    C --> R["Run as a read-only user:<br/>read-only transaction, 5 s, 100 rows"]
+    R -- "an error, or a name that matches nobody" --> F["Gemini fixes the query, once"]
+    F --> C
+    R --> P["Gemini words the answer from the rows only"]
+    P --> G["Every figure in it is checked against the rows"]
+    G --> A["The answer, the results table and the SQL"]
+    D[("Postgres: 1.5M box-score rows, 1946-47 to today")] --- R
+    N["stats.nba.com"] -- "daily update, from a home PC" --> D
+```
+
+Where it runs, all in Sydney:
+
+```mermaid
+flowchart LR
+    B["Browser"] --> CF["CloudFront"]
+    CF -- "the webpage" --> S3["S3 bucket (private)"]
+    CF -- "/api/..., signed by CloudFront" --> F["Lambda: the FastAPI app"]
+    F --> DB[("Neon Postgres")]
+    F --> AI["Gemini API"]
+    F --> SSM["SSM Parameter Store: passwords and keys"]
+```
+
+The AI is given each table and column as described in the database itself, today's
+date and the newest game, since it knows neither. It searches for players by part of
+a name ("contains"), so the database, not the model's memory, decides who exists.
+Some stats weren't recorded in early seasons (no blocks before 1973-74), so missing
+values are stored as empty, never 0. The app works out from the data when each stat
+started being recorded: it refuses questions about earlier years, and adds a note
+when a total leaves out games without the stat. The full path of a question is in
+`docs/ARCHITECTURE.md`; the build plan, with the decisions and trade-offs behind it,
+in `docs/PLAN.md`.
+
+## Safety
+
+The app runs SQL written by an AI, so that SQL is treated as untrusted. Four layers
+each stop it on their own:
+
+1. **A checker** (`src/nba_query_app/query/safety.py`) parses the SQL into a tree
+   and refuses anything not on its allowlists: exactly one SELECT, only the stats
+   tables, only listed functions (no `pg_sleep`, no system tables), and no write
+   hidden inside it.
+2. **A read-only database user.** The query runs as a login that can only read the
+   stats. The code refuses to run it at all if its login could write anything, so
+   a setup mistake fails loudly.
+3. **A read-only transaction with a 5-second limit,** so Postgres itself refuses
+   any write the checker missed and stops a query that runs too long.
+4. **A row cap.** Only the first 100 rows ever leave the database.
+
+Tests send harmful SQL straight to layers 2 to 4, skipping the checker, to show
+they hold on their own. The API's own records (visitor limits, saved answers) are
+written by a separate login that can't touch the stats.
+
+The answer is checked too. The AI sees only the result rows when it words the
+answer, and code checks that every figure in it matches one in the rows; a
+made-up number gets one retry, then the visitor sees the rows with a plain message
+instead. Everything shown on the page is inserted as text, never as HTML, so
+nothing in a question or answer can run as code. Each visitor gets 10 questions an
+hour, and the site sends at most 150 new questions a day to the AI.
+
+## Accuracy
+
+An accuracy test (`src/nba_query_app/accuracy_cases.py`) asks the live app 40
+questions: 33 with a hand-checked SQL query, and 7 it should refuse, such as a
+salary, a prediction, blocks from before they were recorded, and a request to delete
+data. Both queries run against the real database each time, so the expected answers
+never go out of date. A question passes when the app's rows hold the right values
+and its plain-English answer states them.
+
+**Score: 40/40** (December 2026). The first run scored 33/39 (a 40th question was added later). Its
+failures were wrong queries: empty values sorted first, the playoffs counted in a
+regular-season question, a 0 instead of a refusal. Each was fixed with a rule in
+the AI's instructions, or for one, by moving the decision into code. Those fixes
+were made after seeing the questions, so a new question will do somewhat worse than
+40/40, and the score is one run of a model that varies a little. The details are in
+`spikes/FINDINGS.md`.
+
+## Cost
+
+| | Per new question | Per month |
+|---|---|---|
+| Gemini (`gemini-3.1-flash-lite`, free tier) | $0 (about $0.002 at paid rates) | $0 |
+| AWS (Lambda, CloudFront, S3, SSM, CloudWatch) | $0 | $0: within the free allowances |
+| Neon Postgres (free plan: 333 MB of its 1 GB) | $0 | $0 |
+
+A new question takes two AI calls (about 6,000 input tokens), three if the query
+needed fixing. A question asked again the same day is answered from the saved copy
+with no AI calls (until new games are loaded). The daily limit of 150 new questions
+keeps the site inside Gemini's free allowance, and an AWS budget sends an alert at
+the first cent spent.
+Each question logs its tokens and what it would have cost with billing on, so the
+paid-rate figure comes from real usage: the 40-question accuracy test came to $0.08.
+
+---
 
 The rest of this file is for running it yourself.
 
@@ -105,10 +208,12 @@ uv run --env-file .env python -m nba_query_app.ingest.update   # about a minute
 ```
 
 It also adds new players' details, re-checks a thirtieth of the season's birth dates
-each day (NBA.com sometimes corrects one), and runs the data-quality report. It's
-quiet on a normal day. If something needs a person (a download or load failed,
-Neon couldn't be reached, or the report found something not already explained), it
-shows a Windows notification and exits with status 1. Nothing is loaded unless
+each day (NBA.com sometimes corrects one), and runs the data-quality report. After a
+run with no problems that changed the local database, it publishes a new data
+snapshot (see "Publishing a snapshot" below); `--no-publish` skips that. It's quiet
+on a normal day. If something needs a person (a download or load failed, Neon
+couldn't be reached, the report found something not already explained, or
+publishing failed), it shows a Windows notification and exits with status 1. Nothing is loaded unless
 every download worked. When run by the schedule, a problem that may clear up by
 itself (NBA.com or Neon not answering) gets one more try an hour later, and only
 notifies if that fails too.
@@ -151,6 +256,8 @@ then `snapshot restore --neon`. Then `python -m nba_query_app.db.app_logins` cre
 the web app's two logins on it (read-only for the AI's SQL, and the API's own), with
 random passwords it saves straight to AWS SSM Parameter Store, where the live site
 reads them; nothing prints them. It also saves a random `VISITOR_HASH_KEY` there.
+Running it again changes both passwords; the live site picks up the new ones by
+itself (it reads Parameter Store again when it can't connect).
 The Gemini key goes into Parameter Store by hand, as `/nba-query-app/GEMINI_API_KEY`
 (type SecureString).
 
@@ -182,13 +289,21 @@ birth dates. If you stop it during player details, carry on later with
 `python -m nba_query_app.ingest.player_details` (with the same `uv run --env-file .env`
 in front), which picks up where it stopped.
 
-**Publishing a new snapshot** (for maintainers): export the database to
-`nba-snapshot.zip` (git-ignored), then attach it to a new GitHub release, which
-becomes the "latest" that `restore` downloads:
+**Publishing a snapshot** (for maintainers). The daily update does this by itself
+after a clean run, whenever the local database's data changed since the last one
+published (kept in `logs/last-published.txt`): it exports the local database, not
+Neon's (an export reads about 300 MB, and Neon's free plan allows 5 GB of data
+transfer a month, past which it pauses the database), and
+creates a GitHub release named after the newest game, such as `data-2026-12-04`
+("NBA data up to 2026-12-04"), which becomes the "latest" that `restore` downloads.
+Then it deletes the older data release, so there's always exactly one. It needs the
+[GitHub CLI](https://cli.github.com/) signed in (`gh auth login`) as someone who can
+create releases in the repository. To publish by hand, or only write the zip
+(`nba-snapshot.zip`, git-ignored) without publishing:
 
 ```bash
+uv run --env-file .env python -m nba_query_app.db.publish
 uv run --env-file .env python -m nba_query_app.db.snapshot export
-gh release create data-2026-12-04 nba-snapshot.zip --title "NBA data up to 2026-12-04"
 ```
 
 The snapshot holds rows only, never table definitions (those come from the
@@ -378,7 +493,7 @@ signing each request, and AWS refuses any request it didn't sign.
 ## Project layout
 
 ```
-src/nba_query_app/   application code (db/: migrations runner and data snapshots,
+src/nba_query_app/   application code (db/: migrations runner, data snapshots and publishing them,
                      ingest/: NBA data loading,
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,

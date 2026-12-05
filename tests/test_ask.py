@@ -1,6 +1,7 @@
 """Answering a question end to end, with a fake AI and a real read-only connection."""
 
 import json
+import time
 from collections.abc import Callable
 from datetime import date
 
@@ -8,7 +9,13 @@ import psycopg
 import pytest
 from conftest import NbaData
 
-from nba_query_app.llm.client import LlmQuotaError, LlmReply, Usage
+from nba_query_app.llm.client import (
+    LlmError,
+    LlmQuotaError,
+    LlmReply,
+    LlmUnavailableError,
+    Usage,
+)
 from nba_query_app.query.ask import (
     MAX_QUESTION_LENGTH,
     QUESTION_SECONDS,
@@ -206,6 +213,24 @@ def test_ai_unreachable_on_the_second_call_keeps_the_rows(reader: psycopg.Connec
     assert answer.llm_calls == 1
 
 
+def test_a_blocked_or_cut_off_reply_is_an_ai_reply_failure(reader: psycopg.Connection) -> None:
+    # Asking again would get the same, so it isn't reported as the AI being busy.
+    first = answerer(FakeLlm(LlmError("stopped early (SAFETY)")), reader).ask("q?")
+    second = answerer(
+        FakeLlm(sql_reply(TOP_SCORER), LlmError("stopped early (MAX_TOKENS)")), reader
+    ).ask("q?")
+
+    assert (first.status, first.failure) == ("failed", "ai_reply")
+    assert "SAFETY" in first.text
+    assert (second.failure, second.rows) == ("ai_reply", [("Luka Doncic", 73)])
+
+
+def test_an_overloaded_ai_is_unavailable(reader: psycopg.Connection) -> None:
+    answer = answerer(FakeLlm(LlmUnavailableError("HTTP 503")), reader).ask("q?")
+
+    assert answer.failure == "ai_unavailable"
+
+
 @pytest.mark.parametrize("question", ["", "   ", "x" * (MAX_QUESTION_LENGTH + 1)])
 def test_empty_or_long_question_makes_no_calls(reader: psycopg.Connection, question: str) -> None:
     llm = FakeLlm()
@@ -224,6 +249,16 @@ def test_calls_share_the_question_time_budget(reader: psycopg.Connection) -> Non
 
     first, second = (call["timeout"] for call in llm.calls)
     assert QUESTION_SECONDS >= first >= second > 0
+
+
+def test_the_budget_can_start_before_the_call(reader: psycopg.Connection) -> None:
+    # The web API counts from when the request arrived, so work before (connecting,
+    # the limits) comes out of the same budget.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "answer")
+
+    answerer(llm, reader).ask("Who scored the most?", budget_from=time.perf_counter() - 10)
+
+    assert llm.calls[0]["timeout"] <= QUESTION_SECONDS - 10
 
 
 def test_a_failed_query_goes_back_to_the_ai_once(reader: psycopg.Connection) -> None:
@@ -315,3 +350,14 @@ def test_an_answer_that_keeps_inventing_figures_is_replaced(reader: psycopg.Conn
 
     assert (answer.status, answer.text) == ("answered", UNGROUNDED_ANSWER)
     assert answer.rows == [("Luka Doncic", 73)]
+
+
+def test_repeating_an_invented_figure_on_the_retry_doesnt_make_it_pass(
+    reader: psycopg.Connection,
+) -> None:
+    # The retry's request names the invented figure, so it mustn't count as a source.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "He scored 81.", "He scored 81.")
+
+    answer = answerer(llm, reader).ask("Who scored the most?")
+
+    assert (answer.status, answer.text) == ("answered", UNGROUNDED_ANSWER)

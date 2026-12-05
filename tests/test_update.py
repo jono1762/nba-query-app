@@ -18,6 +18,7 @@ from nba_query_app.ingest.update import (
     UpdateResult,
     notification_text,
     only_temporary,
+    publish_if_changed,
     run_update,
     targets_from_env,
 )
@@ -333,3 +334,81 @@ def test_is_due_exits_quietly_with_its_own_status(monkeypatch, tmp_path: Path) -
     assert run_main(monkeypatch, UpdateResult("2026-27"), "--is-due") == (0, [])
     record_update(perth("2026-12-06 16:30"), state)
     assert run_main(monkeypatch, UpdateResult("2026-27"), "--is-due") == (NOT_DUE, [])
+
+
+# --- Publishing the snapshot ----------------------------------------------------------
+
+
+def test_the_snapshot_is_published_only_when_the_data_changed(
+    migrated_url: str, tmp_path: Path
+) -> None:
+    state = tmp_path / "last-published.txt"
+    published: list[int] = []
+
+    def publish(conn: psycopg.Connection, log) -> None:
+        published.append(conn.execute("SELECT data_version FROM nba.meta").fetchone()[0])
+
+    def run() -> bool:
+        return publish_if_changed(
+            migrated_url, publish=publish, state_file=state, log=lambda line: None
+        )
+
+    assert run() is True
+    assert run() is False  # same data version: nothing to upload
+    with psycopg.connect(migrated_url, autocommit=True) as conn:
+        conn.execute("UPDATE nba.meta SET data_version = data_version + 1")
+    assert run() is True
+    assert published == [published[0], published[0] + 1]
+    assert state.read_text() == f"{published[1]}\n"
+
+
+def test_a_failed_publish_is_tried_again_next_time(migrated_url: str, tmp_path: Path) -> None:
+    state = tmp_path / "last-published.txt"
+
+    def fail(conn: psycopg.Connection, log) -> None:
+        raise RuntimeError("gh release create failed: HTTP 401")
+
+    with pytest.raises(RuntimeError):
+        publish_if_changed(migrated_url, publish=fail, state_file=state, log=lambda line: None)
+
+    assert not state.exists()
+
+
+def run_main_publishing(monkeypatch, tmp_path: Path, result: UpdateResult, *args: str):
+    """run_main with the local database set, recording which URLs were published."""
+    published: list[str] = []
+    monkeypatch.setattr(update_module, "STATE_FILE", tmp_path / "last-update.txt")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://local")
+    monkeypatch.setattr(
+        update_module, "publish_if_changed", lambda url: published.append(url) or True
+    )
+    return run_main(monkeypatch, result, *args), published
+
+
+def test_a_clean_run_that_updated_the_local_database_publishes(monkeypatch, tmp_path) -> None:
+    clean = UpdateResult("2026-27", updated=["Neon", "local"])
+
+    assert run_main_publishing(monkeypatch, tmp_path, clean) == ((0, []), ["postgresql://local"])
+    assert run_main_publishing(monkeypatch, tmp_path, clean, "--no-publish")[1] == []
+    neon_only = UpdateResult("2026-27", updated=["Neon"])  # local skipped
+    assert run_main_publishing(monkeypatch, tmp_path, neon_only)[1] == []
+
+
+def test_a_run_with_problems_doesnt_publish(monkeypatch, tmp_path) -> None:
+    quality = UpdateResult("2026-27", problems=["local: quality"], updated=["Neon", "local"])
+
+    assert run_main_publishing(monkeypatch, tmp_path, quality)[1] == []
+
+
+def test_a_failed_publish_needs_a_person(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(update_module, "STATE_FILE", tmp_path / "last-update.txt")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://local")
+
+    def fail(url: str) -> bool:
+        raise RuntimeError("gh release create failed: HTTP 401")
+
+    monkeypatch.setattr(update_module, "publish_if_changed", fail)
+    clean = UpdateResult("2026-27", updated=["Neon", "local"])
+
+    assert run_main(monkeypatch, clean, "--retry-later") == (1, ["NBA data update needs a look"])
+    assert "Publishing the data snapshot failed" in clean.problems[0]

@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -28,7 +29,7 @@ from nba_query_app.api.app import (
     add_webpage,
     create_app,
 )
-from nba_query_app.llm.client import LlmUnavailableError
+from nba_query_app.llm.client import LlmError, LlmUnavailableError
 
 TODAY = date(2026, 11, 23)
 MakeClient = Callable[..., TestClient]
@@ -186,6 +187,17 @@ def test_ai_unavailable_is_503_with_retry_after(make_client: MakeClient) -> None
     assert response.status_code == 503
     assert response.json()["text"] == FAILED_TEXT["ai_unavailable"]
     assert response.headers["Retry-After"] == str(AI_RETRY_SECONDS)
+
+
+def test_a_blocked_ai_reply_is_200_without_retry_after(make_client: MakeClient) -> None:
+    # Trying again in a minute wouldn't help, so it's not "the AI is busy".
+    llm = FakeLlm(LlmError("fake-model stopped early (SAFETY)"))
+
+    response = ask(make_client(llm), "Top scorer?")
+
+    assert response.status_code == 200
+    assert response.json()["text"] == FAILED_TEXT["ai_reply"]
+    assert "Retry-After" not in response.headers
 
 
 @pytest.mark.parametrize("question", ["", "   ", "x" * 501])
@@ -383,6 +395,10 @@ def test_info(make_client: MakeClient) -> None:
         ("18 years 11 mons 25 days", "18 years 11 mons 25 days"),
         (None, None),
         (True, True),
+        (float("nan"), None),
+        (float("-inf"), None),
+        (Decimal("NaN"), None),
+        (Decimal("Infinity"), None),
     ],
 )
 def test_json_value(value: object, expected: object) -> None:
@@ -410,3 +426,45 @@ def test_webpage_inserts_text_never_html() -> None:
 
     for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
         assert risky not in script
+
+
+def test_a_nan_in_the_rows_is_sent_and_saved_as_null(make_client: MakeClient) -> None:
+    llm = FakeLlm(sql_reply("SELECT 'NaN'::float8 AS x"), "There's no number for that.")
+    client = make_client(llm)
+
+    response = ask(client, "Not a number?")
+    again = ask(client, "Not a number?")
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [[None]]
+    assert again.json()["cached"] is True
+
+
+@pytest.mark.parametrize("login", ["api_url", "reader_url"])
+def test_a_changed_password_is_picked_up_by_reading_the_settings_again(
+    logins: dict[str, str], login: str
+) -> None:
+    # db.app_logins changed the password: the settings first read still have the old one.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "73.")
+    current = make_config(logins, llm)
+    stale = replace(current, **{login: make_conninfo(getattr(current, login), password="old")})
+    configs = [stale, current]
+
+    with TestClient(create_app(lambda: configs.pop(0))) as client:
+        response = ask(client, "Top scorer?")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered"
+    assert configs == []  # read twice
+
+
+def test_still_unable_to_connect_after_reading_the_settings_again_is_500(
+    logins: dict[str, str],
+) -> None:
+    config = make_config(logins, FakeLlm())
+    stale = replace(config, api_url=make_conninfo(config.api_url, password="old"))
+
+    with TestClient(create_app(lambda: stale)) as client:
+        response = ask(client, "Top scorer?")
+
+    assert response.status_code == 500
