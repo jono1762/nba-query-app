@@ -190,6 +190,7 @@ Consequences of this setup:
   - Before asking for review, run what CI runs, locally: `ruff check`, `ruff format --check`, and the full test suite against Postgres, for each commit on its own.
   - On "merge": push the branch, open a PR (`gh pr create`), wait for CI to pass, then `gh pr merge --merge --delete-branch`, pull `main`, and confirm CI passes on `main`.
   - If CI fails at that point, stop and show the user the fix before merging.
+- **Never read or edit `.env`.** It holds the user's private settings and Gemini key. When a setting is added or changed, update `.env.example` (and the README), then tell the user the exact line to add to their `.env` and where it goes.
 - Explain things in plain language and define infrastructure, AWS and database jargon. The user isn't familiar with many of these terms.
 - **Keep docs and comments in sync with the code, in the same commit as the change that affects them.** That covers:
   - `README.md` (commands, layout)
