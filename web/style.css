@@ -48,7 +48,7 @@ body {
 }
 
 main, footer {
-  max-width: 760px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 0 20px;
 }
@@ -170,6 +170,7 @@ button:focus-visible, a:focus-visible {
 
 .answer {
   margin: 0;
+  max-width: 80ch;          /* long lines are hard to read; the table can be wider */
   font-size: 1.1rem;
 }
 
