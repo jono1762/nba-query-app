@@ -11,8 +11,12 @@ URLs, VISITOR_HASH_KEY, GEMINI_API_KEY) are encrypted parameters in SSM Paramete
 Store under SSM_PARAMETER_PREFIX (e.g. /nba-query-app/READER_DATABASE_URL), read
 once, on the first request a new Lambda instance gets, and kept for the instance's
 life. So no secret is ever in the template, the code or the function's settings.
+
+Logs: the app's log lines (the "nba_query_app.api" and "nba_query_app.usage"
+loggers) go to CloudWatch, in the log group the SAM template sets up.
 """
 
+import logging
 import os
 from typing import Any
 
@@ -48,6 +52,11 @@ def config_from_aws() -> ApiConfig:
         load_parameters(prefix)
     return ApiConfig.from_env()
 
+
+# Lambda sends whatever reaches Python's root logger to CloudWatch, but Python lets
+# only warnings and errors through by default: let the app's own lines through too
+# (one JSON line per request, and one per question with its tokens and cost).
+logging.getLogger("nba_query_app").setLevel(logging.INFO)
 
 app = create_app(config_from_aws)
 # The app has no startup work, and Lambda gives no reliable moment to clean up.
