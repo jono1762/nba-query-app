@@ -30,9 +30,11 @@ for (const example of document.querySelectorAll(".example")) {
 
 showDataThrough();
 
-// A link with ?q=... asks that question straight away, so answers can be shared.
+// A link with ?q=... asks that question straight away. It's then taken out of the
+// address, so refreshing the page starts clean instead of asking again.
 const shared = new URLSearchParams(location.search).get("q");
 if (shared) {
+  history.replaceState(null, "", location.pathname);
   input.value = shared;
   ask(shared);
 }
@@ -56,7 +58,6 @@ async function ask(question) {
   if (!question || busy) return;
   busy = true;
   button.disabled = true;
-  history.replaceState(null, "", `?q=${encodeURIComponent(question)}`);
 
   const started = Date.now();
   const working = element("p", "working", "Working on it…");

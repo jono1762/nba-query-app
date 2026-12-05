@@ -143,7 +143,7 @@ The page (`web/`: plain HTML, CSS and JavaScript, no framework) has the question
 example questions, the answer with the results table under it, and the SQL behind a
 "Show SQL" toggle. Refusals, limits and errors get a plain message. A link like
 `http://127.0.0.1:8000/?q=Who+won+the+1998+NBA+championship` asks that question
-straight away, so answers can be shared.
+when opened; refreshing the page then starts clean.
 
 ### Web API
 
