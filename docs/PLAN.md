@@ -3,10 +3,10 @@
 A living document: update it whenever a decision changes. It's written in plain
 language on purpose.
 
-## What we're building
+## What it is
 A website where someone types a question like *"Who scored the most points in March 2025?"*. Behind the scenes:
 1. An AI model (Google's Gemini) turns the question into a database query (SQL).
-2. Our code checks that the query is safe, then runs it against a database of NBA stats.
+2. The code checks that the query is safe, then runs it against a database of NBA stats.
 3. The AI turns the result rows into a plain-English answer, and the website shows it with the table underneath. The answer comes from the actual data, not from the AI's memory.
 
 Decisions:
@@ -47,24 +47,24 @@ Decisions:
 ## Glossary
 | Term | What it means here |
 |---|---|
-| **Lambda** | AWS runs our Python code only when a request comes in. We pay nothing when it's idle, and the free allowance covers a hobby project. |
-| **API Gateway** | The public web address that forwards requests to our Lambda. It can also cap how many requests come in per second. |
-| **S3** | AWS file storage. It holds our webpage files (HTML/JS). |
-| **CloudFront** | AWS's content delivery network. It serves the webpage quickly and sends `/api/...` requests to our backend, so everything sits under one web address. |
+| **Lambda** | AWS runs the app's Python code only when a request comes in. It costs nothing when idle, and the free allowance covers a hobby project. |
+| **API Gateway** | The public web address that forwards requests to the Lambda. It can also cap how many requests come in per second. |
+| **S3** | AWS file storage. It holds the webpage files (HTML/JS). |
+| **CloudFront** | AWS's content delivery network. It serves the webpage quickly and sends `/api/...` requests to the backend, so everything sits under one web address. |
 | **SSM Parameter Store** | A free, secure place in AWS for secrets like the Gemini API key and the database password. They never go into the code or the browser. |
 | **SAM** | A config file (YAML) that describes all the AWS pieces, so one command builds them all and the setup is repeatable. This is "infrastructure as code". |
 | **Neon** | A free hosted Postgres database. It goes to sleep when unused and wakes in under a second on the next request. |
-| **Postgres role** | A database user account with its own permissions. We make one that can only *read*, and AI-written queries run only as that user. |
-| **Schema** | A folder inside the database that groups tables. We use `nba` for stats and `app` for our own bookkeeping. |
+| **Postgres role** | A database user account with its own permissions. One can only *read*, and AI-written queries run only as that user. |
+| **Schema** | A folder inside the database that groups tables. `nba` holds the stats and `app` the app's own bookkeeping. |
 | **View** | A saved query that acts like a table. Season totals are calculated from game rows, so the two always agree. |
-| **sqlglot** | A Python library that reads a SQL query and breaks it into parts, so we can check it properly instead of trusting it. |
-| **FastAPI** | The Python web framework for our backend. **Mangum** is a small adapter that lets the same FastAPI code run on Lambda. |
-| **Docker / docker-compose** | Runs Postgres on your laptop in a container, so local setup is a single command. |
+| **sqlglot** | A Python library that reads a SQL query and breaks it into parts, so it can be checked properly instead of trusted. |
+| **FastAPI** | The Python web framework for the backend. **Mangum** is a small adapter that lets the same FastAPI code run on Lambda. |
+| **Docker / docker-compose** | Runs Postgres on a local machine in a container, so local setup is a single command. |
 | **GitHub Actions** | Runs the checks and tests on every push to `main` and every pull request. Later it also deploys to AWS. **OIDC** lets GitHub sign in to AWS without storing an AWS password in GitHub. |
-| **Migrations** | Numbered SQL files that create or change the tables, run in order, so every database (laptop, CI, Neon) ends up identical. |
+| **Migrations** | Numbered SQL files that create or change the tables, run in order, so every database (local, CI, Neon) ends up identical. |
 | **Upsert** | "Insert, or update if it already exists." Loading the same data twice therefore never creates duplicates. |
-| **Eval / test set** | Questions where we already know the right answer (39 in the accuracy test). We run the app on them and get a score. |
-| **Spike** | A quick throwaway experiment to answer "does this even work?" before we build on it. |
+| **Eval / test set** | Questions whose right answer is already known (39 in the accuracy test). The app is run on them to get a score. |
+| **Spike** | A quick throwaway experiment to answer "does this even work?" before building on it. |
 | **NAT gateway / WAF / Secrets Manager** | AWS products that would cost money every month. The plan avoids all three. |
 
 ---
@@ -77,31 +77,31 @@ Visitor's browser
    ▼
 CloudFront ──► S3 (the webpage files)
    │
-   └─ /api/ask ──► API Gateway (caps request rate) ──► Lambda (our Python backend)
+   └─ /api/ask ──► API Gateway (caps request rate) ──► Lambda (the Python backend)
                                                          ├─► reads secrets from SSM
                                                          ├─► asks Gemini to write SQL
                                                          ├─► runs SQL on Neon Postgres
                                                          └─► asks Gemini to phrase the answer from the rows
 
-On your laptop:
+On a home machine:
   one time:   history download ──► stats.nba.com (1946-47 to today) ──► database
   every day:  scheduled update ──► stats.nba.com (current season)    ──► database
 ```
 
-**Why the downloads run on your laptop:** stats.nba.com blocks cloud servers but allows home internet. We tested cdn.nba.com as a cloud-friendly alternative, but it refused even home requests (403), so we dropped it. Each daily run re-fetches the whole current season in two requests (player and team logs) and adds only what's new, so missed days catch up automatically.
+**Why the downloads run on a home machine:** stats.nba.com blocks cloud servers but allows home internet. cdn.nba.com was tested as a cloud-friendly alternative, but it refused even home requests (403), so it was dropped. Each daily run re-fetches the whole current season in two requests (player and team logs) and adds only what's new, so missed days catch up automatically.
 
 ---
 
 ## What happens when someone asks a question
-1. **Rate limit check.** Each visitor gets a fixed number of questions per hour (e.g. 10). There's also an overall daily cap so we never use up the free Gemini allowance.
-2. **Cache check.** If the same question was already asked since the last data update, we return the saved answer and skip the AI calls.
+1. **Rate limit check.** Each visitor gets a fixed number of questions per hour (e.g. 10). There's also an overall daily cap so the free Gemini allowance is never used up.
+2. **Cache check.** If the same question was already asked since the last data update, the saved answer is returned and skip the AI calls.
 3. **Build the AI instructions.** These include:
    - the table layout, with column descriptions
    - basketball terms ("triple-double")
    - a few example questions with their correct SQL
    - how to match player names: "contains" on the words the question gives, returning every matching player (e.g. "Eddie Johnson" matches two), so the database, not the AI's memory, decides who exists
    - **today's date, the current season ("2026-27"), and the date of the latest game in the database**
-4. **Gemini replies in a fixed format:** "can this be answered?", a reason, and the SQL. If the answer is no, we politely refuse.
+4. **Gemini replies in a fixed format:** "can this be answered?", a reason, and the SQL. If the answer is no, the app politely refuses.
 5. **Safety check on the SQL.**
    - It must be a single read-only query (SELECT).
    - It may only touch the NBA stats tables, not Postgres's built-in system tables.
@@ -109,8 +109,8 @@ On your laptop:
    - At most 100 rows are returned.
 6. **Run it** as the read-only database user, with a 5-second time limit. Even if the safety check missed something, the database itself refuses any writes.
 7. **If the query errors,** or a player name it searched for matches nobody (a misspelling), send the reason back to Gemini to fix, once, then give up cleanly.
-   If the rows count a stat that wasn't recorded in every game (early seasons), our code adds a note saying so.
-8. **Phrase the answer.** A second Gemini call gets the question and the result rows (not the database) and writes a short plain-English answer, using only those rows. If the rows don't answer the question, it says so instead of filling the gap from its own memory. Our code checks that every figure in the answer comes from the rows; if one doesn't, the AI gets one retry, then the user gets the rows with a plain message.
+   If the rows count a stat that wasn't recorded in every game (early seasons), the code adds a note saying so.
+8. **Phrase the answer.** A second Gemini call gets the question and the result rows (not the database) and writes a short plain-English answer, using only those rows. If the rows don't answer the question, it says so instead of filling the gap from its own memory. The code checks that every figure in the answer comes from the rows; if one doesn't, the AI gets one retry, then the user gets the rows with a plain message.
 9. **Show** the plain-English answer, the results table, and the SQL (behind a "Show SQL" toggle).
 10. **Log** each request: question, SQL, success or failure, retries, AI calls and tokens used, estimated cost, and time taken.
 
@@ -140,7 +140,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
   - *Stats that disappear* after being fully recorded.
   - *Implausible numbers:* a player's points ≠ 2 × (FGM − FG3M) + 3 × FG3M + FTM where all are recorded (FGM includes 3-pointers, so 2-pointers are FGM − FG3M), extreme single-game values.
   - *Team totals that don't add up* within a game: a winner whose player rows add up to fewer points, team minutes well short of the game length (a player row missing, or wrong minutes), and any game without exactly one winner and one loser (also enforced when loading).
-  - *Games per team per season*, the closest we can get to proving no games are missing:
+  - *Games per team per season*, the closest thing to proof that no games are missing:
     - Count each team's regular-season games and compare with that season's schedule length (82 in modern seasons; it changed over history). In NBA Cup seasons every team should still have exactly 82, with the two finalists also having one "NBA Cup Final" game.
     - Report seasons where teams' counts differ. Some are real: early seasons with uneven schedules, the 2012-13 Celtics–Pacers game cancelled after the Boston Marathon bombing, and the COVID-shortened 2019-20. A small list of known exceptions keeps the report quiet for those, so anything else stands out.
 - **Count every time a cleanup rule fires** during loading (attempts made "not recorded", W/L filled in, home/away majority votes, ghost rows dropped), so the totals in `spikes/FINDINGS.md` are exact rather than only the cases that first caused errors.
@@ -172,8 +172,8 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Decided: Gemini's "structured output" (a JSON format the reply must follow) gives the fixed reply format; every test reply came back valid.
 - Decided: the AI is told about the tables from the database's own column descriptions (read when the app starts), so they can't drift from the real tables, plus hand-written rules, basketball definitions and five worked examples, and when each stat was first recorded.
 - Decided: player names are stored without accents ("Luka Doncic", not "Luka Dončić"): nobody types them, and the source isn't consistent anyway ("Goran Dragic"). Before this, most models tested searched for "Luka Doncic" and found nothing.
-- Decided: the AI matches player names itself with "contains" (`full_name ILIKE '%…%'`), using the words the question gives and rewriting them only for a well-known nickname, so it can't swap in a name it half-remembers. It writes the query before seeing any data, so it can't tell a misspelling from a name it doesn't know: misspellings are left to the step 13 retry, which sends a name search that found nothing back to the AI. The SQL returns every matching player, one row each, so players who share a name are never added together and the database, not the AI's memory, decides who exists. For part of a name ("James") the AI says which player it assumes (one active in the season asked about, otherwise the best known), and the answer leads with him and names the next few; it never refuses because a name is ambiguous, since each question is one request with no follow-up. No player ID numbers in the SQL, so it can't make one up. Looking names up in our own code first did no better in testing, so it was removed (`spikes/FINDINGS.md`).
-- **Base case:** the AI writes the SQL, our code safety-checks and runs it, and a second AI call phrases the answer from the result rows (see "What happens when someone asks a question").
+- Decided: the AI matches player names itself with "contains" (`full_name ILIKE '%…%'`), using the words the question gives and rewriting them only for a well-known nickname, so it can't swap in a name it half-remembers. It writes the query before seeing any data, so it can't tell a misspelling from a name it doesn't know: misspellings are left to the step 13 retry, which sends a name search that found nothing back to the AI. The SQL returns every matching player, one row each, so players who share a name are never added together and the database, not the AI's memory, decides who exists. For part of a name ("James") the AI says which player it assumes (one active in the season asked about, otherwise the best known), and the answer leads with him and names the next few; it never refuses because a name is ambiguous, since each question is one request with no follow-up. No player ID numbers in the SQL, so it can't make one up. Looking names up in the code first did no better in testing, so it was removed (`spikes/FINDINGS.md`).
+- **Base case:** the AI writes the SQL, the code safety-checks and runs it, and a second AI call phrases the answer from the result rows (see "What happens when someone asks a question").
 - Build it behind a small interface (question in, answer, rows, SQL and usage out), so a different strategy can replace it without touching the rest.
 - **Not now: an "agent" loop**, where the AI gets a `run_sql` tool and can query several times before answering. It handles multi-step questions better, but multiplies AI calls on a free tier that's already the tightest limit. Revisit only if the accuracy test shows the base case failing on multi-step questions; the interface above makes it a drop-in change (capped at about 4 tool calls and 20 seconds, since API Gateway cuts requests off at 29 seconds).
 
@@ -181,8 +181,8 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Decided: retries and a backup model (`llm/resilient.py`): the main model, then `gemini-3.5-flash-lite` (its own free allowance), twice round with a 1-second pause, all within 25 seconds per question so the web version answers before API Gateway's 29-second cutoff. Overloads are usually per model, so the backup often replies when the main one doesn't. In the step 13 check every one of 60 questions got an answer; 9 needed the backup.
 - Decided: a query that fails (refused, a database error, a timeout), or whose name search matches no player at all, goes back to the AI once with the reason. Misspellings ("Alan Iversen") are corrected that way, only after the name as typed has been shown to match nobody; a name that exists but found no rows (a retired player "this season") isn't "corrected".
 - Decided: the answer's figures are checked in code (`query/grounding.py`): each must come from what the answer step was shown. The model had written Magic Johnson's official career steals (1,724) when the rows said 1,945. One retry, then a plain message with the rows. A rule in the instructions alone didn't hold.
-- Questions about stats before they were first recorded are refused ("blocks weren't tracked in 1962-63"). For a stat only partly recorded in the seasons asked about, the total comes from the game rows (the season-totals view leaves out any season with a gap: Kareem's career blocks came out as 1,027 instead of 3,037) and the answer says what was counted. Our code decides that note (`query/recorded.py`), not the AI: only when a player in the result has games before the stat was fully recorded that lack it, within the seasons asked about. The AI kept adding it for players like Nikola Jokic, whose seasons were all fully recorded.
-- Accents are stripped from the question in our code, so "Dončić" always arrives as "Doncic".
+- Questions about stats before they were first recorded are refused ("blocks weren't tracked in 1962-63"). For a stat only partly recorded in the seasons asked about, the total comes from the game rows (the season-totals view leaves out any season with a gap: Kareem's career blocks came out as 1,027 instead of 3,037) and the answer says what was counted. The code decides that note (`query/recorded.py`), not the AI: only when a player in the result has games before the stat was fully recorded that lack it, within the seasons asked about. The AI kept adding it for players like Nikola Jokic, whose seasons were all fully recorded.
+- Accents are stripped from the question in the code, so "Dončić" always arrives as "Doncic".
 - "Today" in the prompt is US Eastern time (`seasons.nba_today()`), the NBA's calendar, wherever the app runs; game dates stay as NBA.com gives them, and the instructions say they're US dates. The `tzdata` package supplies the time-zone data for AWS.
 - Every question logs one line with models, calls, tries, tokens, time and what it would cost with billing on (about $0.002 a question at paid rates; $0 on the free tier).
 
@@ -206,7 +206,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 
 **18. Automatic deploys** whenever code is merged to `main`.
 
-**19. Daily update.** A scheduled task on your laptop fetches the current season, upserts it, and clears the cache. Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
+**19. Daily update.** A scheduled task on the home machine fetches the current season, upserts it, and clears the cache. Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
 - Refresh the published snapshot (step 17) now and then, e.g. monthly or at the end of each season; once the update is reliable, it can do that itself.
 
@@ -226,7 +226,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - **Full history, with gaps.** Going back to 1946-47 means many stats are "not recorded" for older games. The cost is extra AI rules and tests (steps 7, 13, 14) and storage: 286 MB with team box scores, about 56% of Neon's free 0.5 GB. Check the real limit in step 17.
 - **Downloads run from a home machine,** because of stats.nba.com's block on cloud servers. The website itself is fully in the cloud.
 
-## How we'll know it works
+## How to know it works
 - Every push and pull request: the code-style check and all tests pass in GitHub Actions.
 - Safety: the "try to break it" tests pass, *and* the database itself rejects writes from the read-only user.
 - Accuracy: the eval score is recorded in the README.

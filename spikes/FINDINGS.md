@@ -603,7 +603,7 @@ changes: retries and the backup model, query repair, the answer check.
 His regular-season steals per season from the game rows, against the official
 season totals (Basketball-Reference):
 
-| Season | Games | With steals recorded | Ours | Official | Gap |
+| Season | Games | With steals recorded | From the games | Official | Gap |
 |---|---|---|---|---|---|
 | 1979-80 | 77 | 77 | 189 | 187 | +2 |
 | 1980-81 | 37 | 36 | 124 | 127 | −3 |
