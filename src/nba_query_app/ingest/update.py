@@ -22,8 +22,9 @@ status 1. With --retry-later, problems that may clear up by themselves (NBA.com 
 Neon not answering) don't notify: it exits with status 75 instead, and
 daily_update.sh tries once more an hour later, which notifies if it fails again.
 
-The local database is optional: if it isn't running (Docker stopped), it's
-skipped with a note, not an alert.
+The local database is optional: if it can't be reached (its container or Docker
+stopped), it's skipped with a note, not an alert. daily_update.sh starts the
+container first when Docker Desktop is running.
 """
 
 import argparse

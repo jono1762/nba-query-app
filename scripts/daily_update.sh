@@ -4,6 +4,11 @@
 # everything it prints to logs/daily-update.log (git-ignored; the last 5,000 lines
 # are kept).
 #
+# The local database's container (docker compose's `db`) is started first if Docker
+# is running but the container isn't, and stopped again afterwards, so nothing is
+# left running that wasn't before. If Docker Desktop itself isn't running, the update
+# skips the local database (Neon, the live site's, is updated either way).
+#
 # If the only problems are temporary (NBA.com or Neon not answering: exit status
 # 75), it waits an hour (DAILY_UPDATE_RETRY_SECONDS) and tries once more; the update
 # notifies only if that fails too. Otherwise the update shows a Windows notification
@@ -22,6 +27,17 @@ update() {
   uv run --env-file .env python -m nba_query_app.ingest.update "$@"
 }
 
+# Start the local database's container if Docker is up and it isn't (and remember to
+# stop it again).
+started_db=""
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 &&
+  [ -z "$(docker compose ps --quiet --status running db 2>/dev/null)" ]; then
+  echo "Starting the local database's container." >>"$log"
+  if docker compose up --detach --wait --wait-timeout 120 db >>"$log" 2>&1; then
+    started_db=1
+  fi
+fi
+
 update --retry-later >>"$log" 2>&1
 status=$?
 if [ "$status" -eq 75 ]; then
@@ -29,6 +45,11 @@ if [ "$status" -eq 75 ]; then
   sleep "$retry_seconds"
   update >>"$log" 2>&1
   status=$?
+fi
+
+if [ -n "$started_db" ]; then
+  echo "Stopping the local database's container again." >>"$log"
+  docker compose stop db >>"$log" 2>&1
 fi
 
 if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then

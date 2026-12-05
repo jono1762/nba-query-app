@@ -98,7 +98,7 @@ A whole season is two requests (player and team logs). Reruns are safe: unchange
 rows are skipped.
 
 **The daily update** brings the current season up to date on Neon (the live site's
-database) and, if Docker is running, the local database, from one download:
+database) and, if its container is running, the local database, from one download:
 
 ```bash
 uv run --env-file .env python -m nba_query_app.ingest.update   # about a minute
@@ -125,14 +125,18 @@ uv run python -m nba_query_app.notify # check notifications reach you
 
 The task runs `scripts/daily_update.sh` hidden, as you, while you're signed in to
 Windows: daily at 4 pm Perth time, a couple of hours after the last US games end
-all year (3 or 4 am in New York; the script converts it to your PC's time zone), and
-5 minutes after each sign-in, so the data catches up whenever the PC is on. If the PC is off or asleep at the daily time, it runs as soon as it's
-back, and a day missed is caught up by the next run (each run fetches the whole
-season; extra runs change nothing). Perth has no daylight saving; on a PC whose time
-zone has it, the run moves by an hour when the clocks change (run the script again
-to re-sync). Its
-output goes to `logs/daily-update.log` (the last 5,000 lines); Windows' Task
-Scheduler app shows when it last ran and its result.
+all year (3 or 4 am in New York; the script converts it to your PC's time zone),
+and 5 minutes after each sign-in, so the data catches up whenever the PC is on. If
+the PC is off or asleep at the daily time, it runs as soon as it's back, and a day
+missed is caught up by the next run (each run fetches the whole season; extra runs
+change nothing). Perth has no daylight saving; on a PC whose time zone has it, the
+run moves by an hour when the clocks change (run the script again to re-sync).
+
+If Docker Desktop is running, the script starts the local database's container
+when it isn't already up, and stops it again afterwards. If Docker Desktop isn't
+running, only the local database is skipped. Its output goes to
+`logs/daily-update.log` (the last 5,000 lines); Windows' Task Scheduler app shows
+when it last ran and its result.
 
 The same commands work on Neon, the hosted database the live site uses: set
 `NEON_DATABASE_URL` in `.env` (see `.env.example`) and add `--neon`, e.g.
