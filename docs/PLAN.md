@@ -41,7 +41,7 @@ Decisions:
 | 17 | Neon setup and first AWS deploy | Done: live on AWS (Sydney), data on Neon, snapshots published |
 | 18 | Automatic deploys | Done: every merge to `main` deploys from GitHub Actions (OIDC, no stored keys) |
 | 19 | Daily update | Done: a Windows scheduled task at 4 pm Perth time (converted to the PC's zone) and at sign-in; Windows notification only when something needs a person |
-| 20 | Polish | |
+| 20 | Polish | README front page: diagrams, safety, accuracy and cost; a code review's fixes |
 
 ---
 
@@ -239,6 +239,8 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Birth dates were looked up once per player, so a later correction on NBA.com never arrived (Jazian Gortman's changed between two lookups on 2026-12-05). Done: each day the update re-checks 1/30 of the season's players (by player ID), so every current player's birth date is re-checked about once a month, about 20 requests a day.
 
 **20. Polish.** A README with the diagram, accuracy score, cost per question, and an explanation of the safety measures.
+- Done (2026-12-05): the README now opens with how it works (two Mermaid diagrams, which GitHub draws: a question's path, and where it runs), the four safety layers and the checks on the answer, the accuracy score with its caveats, and the cost per question and per month. The cost is from the usage log's paid-rate figures (the 40-question accuracy test came to $0.08, about $0.002 a question), since the live site has had too few visitors to measure.
+- A review of the whole codebase first found and fixed: a made-up figure could pass the answer check if the AI repeated it on the retry; a blocked or cut-off AI reply told the visitor to try again in a minute; the 25-second budget didn't count a cold start's setup; NaN or infinity in the rows broke the reply; and changing the app's Neon passwords (`db/app_logins.py`) would have broken the live site until AWS replaced its warm instances (now each password is saved to SSM before it's set, and the API reads SSM again when it can't connect).
 
 ---
 

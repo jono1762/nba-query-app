@@ -25,6 +25,7 @@ Built so far:
 - AWS deploy (`template.yaml`, `scripts/deploy.sh`): webpage in S3 and the API on Lambda behind CloudFront, data on Neon, all in Sydney
 - automatic deploys: every merge to `main` deploys from GitHub Actions after the checks pass (`deploy/github-deploy-roles.yaml`)
 - the daily update (`ingest/update.py`): the current season into Neon and the local database, birth-date re-checks, quality report, a Windows notification only when something needs a person; a Windows scheduled task runs it daily at 4 pm Perth time (converted to local time) and at each sign-in, retrying once an hour after a temporary failure (`scripts/schedule_update.sh`)
+- the README's front page: how it works (Mermaid diagrams), safety, accuracy and cost
 
 The phased plan, with decisions, trade-offs and a progress table, is in `docs/PLAN.md`. Update its progress table and any changed decisions in the same branch as the work.
 
