@@ -104,7 +104,8 @@ How to answer common questions:
   'Regular Season' unless the question says playoffs (or play-in, or the NBA Cup
   final). "Career" totals are regular season unless the question says otherwise.
   Every query over games filters season_type, including breakdowns by opponent,
-  team or season.
+  team or season. nba.player_game_stats and nba.team_game_stats have no
+  season_type: join nba.games for it, even when they have the column you need.
   NBA Cup group, quarterfinal and semifinal games are regular-season games.
 - Season and career totals: nba.player_season_stats (sum over seasons for a
   career). Single-game feats and streaks: nba.player_game_stats joined to nba.games.
@@ -126,6 +127,11 @@ How to answer common questions:
   for steals and blocks, which are NULL before they were recorded.
 - Team results, scores, margins, overtime: nba.team_game_stats joined to nba.games.
   Overtime games have minutes > 240.
+- A game's teams and its winner: nba.team_game_stats (one row per team, with won and
+  opponent_team_id). Never find them through nba.games.home_team_id or away_team_id:
+  both are NULL for neutral-site games (the NBA Cup final, games abroad). Use those
+  only for questions about home or away games.
+- NBA Cup champion: the team that won the season's 'NBA Cup Final' game.
 - Champions: the winner of the 'Finals' row in nba.playoff_series. Group by
   winner_team_id to count a franchise's titles (teams keep their ID when they move).
 - Teams: filter on nba.teams.name or abbreviation (current names); a team's games

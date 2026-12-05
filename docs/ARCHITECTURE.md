@@ -128,7 +128,7 @@ code's, not the AI's.
 | Decision | Why |
 |---|---|
 | The AI writes SQL; the answer comes from the rows | Answers come from real data, not the model's memory, and can be checked. |
-| Two AI calls (write SQL, then phrase) rather than an agent loop | Fewer calls on a tight free tier; the accuracy test (39/39) didn't need more. The `Answerer` interface lets an agent replace it later. |
+| Two AI calls (write SQL, then phrase) rather than an agent loop | Fewer calls on a tight free tier; the accuracy test (40/40) didn't need more. The `Answerer` interface lets an agent replace it later. |
 | Safety in layers, including the database's own permissions | A gap in the parser can't become a write or a runaway query. |
 | The AI matches player names itself, with "contains", returning every match | The database, not the model's memory, decides who exists; namesakes are never added together. Misspellings are fixed by one retry once a search finds nobody. |
 | Unrecorded stats are NULL, and coverage is computed from the data | Early seasons never look like zeros, and refusals follow the real data. |

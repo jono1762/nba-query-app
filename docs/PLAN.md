@@ -34,7 +34,7 @@ Decisions:
 | 11 | SQL safety checker | Done |
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
-| 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
+| 14 | Accuracy test | Done: 40 questions with hand-checked SQL; 40/40 (33/39 on the first run), see `spikes/FINDINGS.md` |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
 | 16 | Webpage | Done: `web/`, served locally with the API |
 | 17 | Neon setup and first AWS deploy | Next |
@@ -63,7 +63,7 @@ Decisions:
 | **GitHub Actions** | Runs the checks and tests on every push to `main` and every pull request. Later it also deploys to AWS. **OIDC** lets GitHub sign in to AWS without storing an AWS password in GitHub. |
 | **Migrations** | Numbered SQL files that create or change the tables, run in order, so every database (local, CI, Neon) ends up identical. |
 | **Upsert** | "Insert, or update if it already exists." Loading the same data twice therefore never creates duplicates. |
-| **Eval / test set** | Questions whose right answer is already known (39 in the accuracy test). The app is run on them to get a score. |
+| **Eval / test set** | Questions whose right answer is already known (40 in the accuracy test). The app is run on them to get a score. |
 | **Spike** | A quick throwaway experiment to answer "does this even work?" before building on it. |
 | **NAT gateway / WAF / Secrets Manager** | AWS products that would cost money every month. The plan avoids all three. |
 
@@ -194,6 +194,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Note which kinds of question fail (wrong table, misread stat, multi-step logic), since that decides what to improve: the instructions and examples, or an agent loop (see step 12).
 - It runs only when triggered by hand, to save the free AI allowance.
 - Result (2026-12-05): 33/39 on the first run. The failures were wrong queries, each fixed by a rule (empty values sorted first, a player's wins counted from the wrong table, the regular-season filter left out, a stat asked about before it existed) plus the recording note moved into code. Then 39/39. No agent loop needed for now. Details in `spikes/FINDINGS.md`.
+- Later the same day, the NBA Cup final question was added (40 questions), and the model began leaving the regular-season filter out of Michael Jordan's points by opponent again, even without the new rule. One more line fixed it (the box-score tables have no season_type, so always join nba.games); then 40/40.
 
 **15. Web API.** The `/api/ask` endpoint with rate limiting, caching, and clear error messages. Its tests use a fake AI.
 - Decided (2026-12-05): FastAPI, with `POST /api/ask` and `GET /api/info` (newest game and season, for the webpage's "data up to").
@@ -209,8 +210,8 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Everything from the API goes into the page as text, never HTML, so a question or answer can't run as code in the browser (a test checks the script for the risky calls).
 - A link with `?q=` asks that question when opened, then the question is removed from the address, so refreshing starts clean (and doesn't spend another question).
 - The questions asked in a browser tab are listed under the answer, kept in the browser only (session storage, gone when the tab closes). Clicking one, or using Back and Forward, shows its saved answer again without asking again, so revisiting costs nothing and doesn't count against the limits.
-- Eight example questions, each showing something different: this season's leaders, a champion, a team's record, player details (college), ages, a nickname, a comparison, and an honest refusal (blocks before they were recorded). Each was tried on the real app; all but the college one are accuracy-test questions.
-- Found while choosing them: "Who won the NBA Cup final in 2024-25?" got no answer. The final is at a neutral site, so neither team is stored as home or away, and the AI looked the teams up that way instead of through `team_game_stats`. To fix in the AI's instructions, with an accuracy-test question for it.
+- Ten example questions, each showing something different: this season's leaders, a champion, the NBA Cup final, a team's record, player details (college), ages, a single game, a nickname, a comparison, and an honest refusal (blocks before they were recorded). Each was tried on the real app; all but the college one are accuracy-test questions (the Warriors one asks for the record rather than the wins). They sit in a two-column grid, so the count stays even and the rows line up.
+- Found while choosing them: "Who won the NBA Cup final in 2024-25?" got no answer. The final is at a neutral site, so neither team is stored as home or away, and the AI looked the teams up that way. Fixed: the AI's instructions say to find a game's teams and winner in `team_game_stats`, and the accuracy test and the examples have the question.
 
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.
