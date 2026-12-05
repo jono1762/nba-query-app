@@ -1,5 +1,8 @@
 // The webpage's only script: sends the question to POST /api/ask and shows the
 // reply (see src/nba_query_app/api/app.py for its shape). No framework.
+// Answers and refusals are also kept in this tab's history (sessionStorage: in the
+// browser only, gone when the tab closes), listed under the answer and reachable
+// with Back and Forward, so seeing one again never asks again.
 // Everything from the API is inserted as text (textContent), never as HTML, so
 // nothing in a question, answer or row can run as code in the page.
 
@@ -7,12 +10,16 @@
 
 // The API answers within about 25 s (QUESTION_SECONDS); give up a little after.
 const TIMEOUT_MS = 40000;
+const HISTORY_KEY = "nba-query-app-history";
+const HISTORY_MAX = 20;
 
 const form = document.getElementById("ask-form");
 const input = document.getElementById("question");
 const button = document.getElementById("ask-button");
 const result = document.getElementById("result");
 const dataThrough = document.getElementById("data-through");
+const historySection = document.getElementById("history");
+const historyList = document.getElementById("history-list");
 
 let busy = false;
 
@@ -28,7 +35,27 @@ for (const example of document.querySelectorAll(".example")) {
   });
 }
 
+document.getElementById("clear-history").addEventListener("click", () => {
+  saveHistory([]);
+  renderHistory();
+});
+
+// Back and Forward move between answers seen in this tab. The first page (no
+// answer) has no state, so going back to it clears the answer.
+window.addEventListener("popstate", (event) => {
+  const entry = event.state && findEntry(event.state.id);
+  if (entry) {
+    input.value = entry.question;
+    showReply(entry.question, entry.reply, true);
+  } else {
+    input.value = "";
+    result.hidden = true;
+    result.replaceChildren();
+  }
+});
+
 showDataThrough();
+renderHistory();
 
 // A link with ?q=... asks that question straight away. It's then taken out of the
 // address, so refreshing the page starts clean instead of asking again.
@@ -70,6 +97,9 @@ async function ask(question) {
   try {
     const reply = await post(question);
     showReply(question, reply);
+    if (reply.status === "answered" || reply.status === "refused") {
+      history.pushState({ id: remember(question, reply) }, "", location.pathname);
+    }
   } catch (error) {
     const text = error.name === "AbortError"
       ? "That took too long. Please try again, or try a simpler question."
@@ -103,7 +133,7 @@ async function post(question) {
   }
 }
 
-function showReply(question, reply) {
+function showReply(question, reply, fromHistory = false) {
   const parts = [element("p", "asked", question)];
 
   if (reply.status === "answered") {
@@ -128,7 +158,8 @@ function showReply(question, reply) {
     if (reply.truncated) notes.push(`Showing the first ${reply.rows.length} rows.`);
     if (!reply.rows.length) notes.push("The query returned no rows.");
     if (reply.rows.some((row) => row.includes(null))) notes.push("— means not recorded.");
-    if (reply.cached) notes.push("Saved answer: this question was asked earlier today.");
+    if (fromHistory) notes.push("Shown from this tab's history, not asked again.");
+    else if (reply.cached) notes.push("Saved answer: this question was asked earlier today.");
     if (notes.length) parts.push(element("p", "meta", notes.join(" ")));
   }
 
@@ -139,6 +170,61 @@ function showReply(question, reply) {
   }
 
   show(reply.status, ...parts);
+}
+
+function loadHistory() {
+  try {
+    return JSON.parse(sessionStorage.getItem(HISTORY_KEY)) || [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(entries) {
+  try {
+    sessionStorage.setItem(HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    // Storage full or blocked: the history just isn't kept.
+  }
+}
+
+function findEntry(id) {
+  return loadHistory().find((entry) => entry.id === id);
+}
+
+// Keep this answer at the top of the tab's history (replacing the same question
+// asked earlier); returns its id for the browser's history entry.
+function remember(question, reply) {
+  const same = question.toLowerCase();
+  const entries = loadHistory().filter((entry) => entry.question.toLowerCase() !== same);
+  const id = Date.now();
+  entries.unshift({ id, question, reply, at: new Date().toISOString() });
+  saveHistory(entries.slice(0, HISTORY_MAX));
+  renderHistory();
+  return id;
+}
+
+function renderHistory() {
+  const entries = loadHistory();
+  historySection.hidden = entries.length === 0;
+  historyList.replaceChildren(...entries.map((entry) => {
+    const item = element("button", "history-item");
+    item.type = "button";
+    item.append(
+      element("span", "history-question", entry.question),
+      element("span", "history-time", new Date(entry.at).toLocaleTimeString([], {
+        hour: "numeric", minute: "2-digit",
+      })),
+    );
+    item.addEventListener("click", () => {
+      input.value = entry.question;
+      showReply(entry.question, entry.reply, true);
+      history.pushState({ id: entry.id }, "", location.pathname);
+    });
+    const li = element("li");
+    li.append(item);
+    return li;
+  }));
 }
 
 function table(columns, rows) {

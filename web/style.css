@@ -256,6 +256,69 @@ pre {
   word-break: break-word;
 }
 
+.history { margin: 28px 0 0; }
+
+.history-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+/* Same small heading style as "Try one". */
+.history h2 {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+
+.link-button {
+  padding: 0;
+  font-size: 0.85rem;
+  color: var(--accent);
+  background: none;
+  border: none;
+}
+
+.link-button:hover { text-decoration: underline; }
+
+.history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.history li + li { border-top: 1px solid var(--border); }
+
+.history-item {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 9px 14px;
+  font-size: 0.92rem;
+  color: var(--text);
+  text-align: left;
+  background: none;
+  border: none;
+}
+
+.history-item:hover { background: var(--accent-soft); }
+.history li:first-child .history-item { border-radius: var(--radius) var(--radius) 0 0; }
+.history li:last-child .history-item { border-radius: 0 0 var(--radius) var(--radius); }
+.history li:only-child .history-item { border-radius: var(--radius); }
+
+.history-time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 footer {
   padding-top: 48px;
   padding-bottom: 40px;
