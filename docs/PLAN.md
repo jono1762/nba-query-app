@@ -89,7 +89,7 @@ On a home machine:
   every day:  scheduled update ──► stats.nba.com (current season)    ──► database
 ```
 
-**Why the downloads run on a home machine:** stats.nba.com blocks cloud servers but allows home internet. cdn.nba.com was tested as a cloud-friendly alternative, but it refused even home requests (403), so it was dropped. Each daily run re-fetches the whole current season in two requests (player and team logs) and adds only what's new, so missed days catch up automatically.
+**Why the downloads run on a home machine:** stats.nba.com blocks cloud servers but allows home internet (tested 2026-12-05: a request from AWS Lambda in Sydney got no reply in 20 s, twice; from home, 0.6 s; see `spikes/FINDINGS.md`). cdn.nba.com was tested as a cloud-friendly alternative, but it refused even home requests (403), so it was dropped. Each daily run re-fetches the whole current season in two requests (player and team logs) and adds only what's new, so missed days catch up automatically.
 
 ---
 

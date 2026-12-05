@@ -31,6 +31,14 @@ Run on 2026-11-18 from a home connection (WSL2 on Windows).
 - Not yet tested from AWS or GitHub Actions. It might behave differently there,
   but there's no reason to expect it to work better.
 
+## stats.nba.com from AWS: no reply (tested 2026-12-05)
+- The same team-log request (2026-27 regular season, nba_api's browser-like headers),
+  from a throwaway Lambda in Sydney: both attempts got **no reply at all** and timed
+  out after 20 s. From the home connection a moment later: HTTP 200, 104 KB in 0.6 s.
+- So the block is real, and it shows as a hang, not an error. That's why each request
+  has a hard total time limit (`ingest/fetch.py`). GitHub Actions (on Microsoft's cloud)
+  wasn't tried, but is reported to behave the same.
+
 ## What this means for the plan
 - The history download (step 5) works as planned.
 - **Decision (2026-11-18): use stats.nba.com only.** It handles both the history
