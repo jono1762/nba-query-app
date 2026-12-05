@@ -4,55 +4,117 @@ Ask questions about NBA player stats in plain English. An LLM turns the question
 into SQL, the SQL is safety-checked and run against a Postgres database of real
 NBA data, and the answer comes from the query results.
 
-Status: early development.
+Status: works end to end from the command line (steps 1-14 of `docs/PLAN.md`).
+The web API, webpage and AWS hosting are next.
 
-## Local development
+## Getting started
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Docker.
+It runs on macOS, Linux and Windows. You need [uv](https://docs.astral.sh/uv/)
+(Python tooling), Docker (Docker Desktop on macOS or Windows, Docker Engine or
+Docker Desktop on Linux) and a Google account for the free Gemini key. The commands
+are for a macOS or Linux terminal; on Windows, run them in WSL (Linux inside
+Windows). From the project folder:
+
+**1. Install, and start the database.**
 
 ```bash
 uv sync                      # create .venv and install dependencies
 cp .env.example .env         # local settings (git-ignored)
 docker compose up -d         # start local Postgres on localhost:5432
-uv run --env-file .env python -m nba_query_app.db.migrate   # create/update tables
+uv run --env-file .env python -m nba_query_app.db.migrate   # create the tables
 
 # once: the read-only login AI-written SQL runs as (READER_DATABASE_URL in .env)
 docker compose exec db psql -U nba -c \
   "CREATE ROLE nba_app_reader LOGIN PASSWORD 'reader_local_dev' IN ROLE nba_reader"
+```
 
+The database lives in Docker and runs only while its container is up: after a
+restart, start Docker Desktop and run `docker compose up -d` again. The data is kept.
+
+**2. Load the NBA data.** From a home internet connection: stats.nba.com blocks
+cloud servers.
+
+```bash
+uv run --env-file .env python -m nba_query_app.ingest.backfill
+```
+
+The games from 1946-47 to today take about 10 minutes. Then it fetches player
+details, which take about 2 hours the first time (birth dates need one request per
+player). Questions work as soon as the games are in; only age questions need the
+birth dates. If you stop it during player details, carry on later with
+`python -m nba_query_app.ingest.player_details` (with the same `uv run --env-file .env`
+in front), which picks up where it stopped.
+
+**3. Get a Gemini API key.** Sign in at [Google AI Studio](https://aistudio.google.com),
+choose **Get API key**, then **Create API key**, and paste it into `.env` after
+`GEMINI_API_KEY=`. Don't set up billing on the Google project: without it the key
+can only use the free tier, so it can't cost anything. Keep the key private: `.env`
+is git-ignored, so it never goes to GitHub.
+
+**4. Ask a question.**
+
+```bash
+uv run --env-file .env python -m nba_query_app.ask "Who scored the most points in 2025-26?"
+```
+
+## Development
+
+```bash
 uv run ruff check .                  # lint
 uv run ruff format .                 # auto-format
 uv run --env-file .env pytest        # all tests (database tests need Postgres running)
 ```
 
-## Loading NBA data
+Tests never call the real AI, and each database test gets its own empty database,
+so they don't touch your data.
 
-Data comes from stats.nba.com, which blocks cloud servers, so run this from a home
-connection. A whole season is two requests (player and team logs). Reruns are safe:
-unchanged rows are skipped.
+## Keeping the data up to date
+
+A whole season is two requests (player and team logs). Reruns are safe: unchanged
+rows are skipped.
 
 ```bash
-uv run --env-file .env python -m nba_query_app.ingest.backfill                 # 1946-47 to now (~10 min)
 uv run --env-file .env python -m nba_query_app.ingest.backfill --from 2026-27  # just the current season
 uv run --env-file .env python -m nba_query_app.ingest.backfill --help          # all options
 uv run --env-file .env python -m nba_query_app.ingest.player_details           # player details only
 uv run --env-file .env python -m nba_query_app.quality                         # data-quality report
 ```
 
-The backfill ends by refreshing player details, then prints the data-quality report. The
-first time, player details take about 2 hours: birth dates need one request per player.
-After that only new players are looked up, and an interrupted run picks up where it stopped.
+The backfill ends by refreshing player details (after the first time, only new
+players are looked up), then prints the data-quality report. The report flags
+impossible or suspicious data (e.g. a team whose player minutes don't add up) for a
+person to look at; it never blocks a load.
 
-The data-quality report flags impossible or suspicious data
-(e.g. a team whose player minutes don't add up) for a person to look at; it never
-blocks a load.
+## Looking at the database yourself
+
+Log in as the read-only user, so nothing you do can change the data:
+
+| Setting | Value |
+|---|---|
+| Host, port | `localhost`, `5432` |
+| Database | `nba` |
+| User, password | `nba_app_reader`, `reader_local_dev` |
+
+These are local-only passwords: the database accepts connections from this computer
+only. The admin login is `nba` / `nba_local_dev`.
+
+- **In VS Code:** install the **PostgreSQL** extension by Microsoft, click its
+  elephant icon, choose **Add Connection** and enter the settings above (password
+  authentication). Expand **Databases → nba → Schemas → nba** to browse the tables
+  and views; right-click the database for **New Query** to run your own SQL.
+- **In the terminal:** `docker compose exec db psql -U nba` opens a SQL prompt
+  (`\dt nba.*` lists the tables, `\d nba.games` shows a table's columns, `\q`
+  quits).
+
+`docs/SCHEMA.md` explains every table and column in plain language.
 
 ## Asking questions
 
 From the command line, against the real AI and the local database. Needs
-`GEMINI_API_KEY` and `READER_DATABASE_URL` in `.env`. Each question uses up to two
-AI calls from the Gemini free allowance, plus retries when Gemini is overloaded
-(trying a backup model, `GEMINI_FALLBACK_MODEL`, as well).
+`GEMINI_API_KEY` and `READER_DATABASE_URL` in `.env`. Each question usually takes
+two AI calls from the Gemini free allowance (about 500 a day, so roughly 200
+questions), one more when a query is repaired or an answer retried, plus retries
+when Gemini is overloaded (trying a backup model, `GEMINI_FALLBACK_MODEL`, as well).
 
 ```bash
 uv run --env-file .env python -m nba_query_app.ask "Who scored the most points in 2025-26?"
