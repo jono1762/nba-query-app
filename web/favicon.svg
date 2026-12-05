@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- A basketball: orange ball, dark seams, drawn to fit the square exactly. -->
+  <circle cx="50" cy="50" r="45" fill="#e0702f" stroke="#1c1b19" stroke-width="6"/>
+  <path d="M50 5v90M5 50h90M21 18c16 17 16 47 0 64M79 18c-16 17-16 47 0 64"
+        fill="none" stroke="#1c1b19" stroke-width="6"/>
+</svg>
