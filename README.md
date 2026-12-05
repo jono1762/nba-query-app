@@ -8,8 +8,8 @@ NBA data, and the answer comes from the query results.
 an hour).
 
 Status: works end to end on your own machine, in the browser or from the command
-line, and on AWS (steps 1-17 of `docs/PLAN.md`). Automatic deploys and the daily
-data update are next.
+line, and on AWS, deploying itself on every merge (steps 1-18 of `docs/PLAN.md`).
+The scheduled daily data update is next.
 
 ## Getting started
 
@@ -280,15 +280,32 @@ One-time setup, besides the AWS and Neon accounts:
    `snapshot restore --neon` and `db.app_logins` (see "Keeping the data up to
    date"), and add the Gemini key to Parameter Store as `/nba-query-app/GEMINI_API_KEY`.
 
-Then, to deploy (the first time, or after any change):
+Then deploy by hand the first time:
 
 ```bash
 scripts/deploy.sh --preview   # show what would change, change nothing
 scripts/deploy.sh             # build the Lambda package, deploy, upload the webpage
 ```
 
-It prints the site's address. A first deploy takes about 10 minutes (mostly
-CloudFront); later ones under a minute. The Lambda's logs (one line per request,
+It prints the site's address and checks the live API answers. A first deploy takes
+about 10 minutes (mostly CloudFront); later ones under a minute.
+
+**After that, every merge to `main` deploys itself:** GitHub Actions runs the checks,
+then, if they pass, the same `scripts/deploy.sh`. It signs in to AWS with a
+short-lived token from GitHub (OIDC), so no AWS password or key is stored in
+GitHub. Setting that up, once:
+
+```bash
+aws cloudformation deploy --stack-name nba-query-app-github --capabilities CAPABILITY_NAMED_IAM \
+  --template-file deploy/github-deploy-roles.yaml
+```
+
+then set the two role addresses it outputs as the repository variables
+`AWS_DEPLOY_ROLE_ARN` and `CLOUDFORMATION_ROLE_ARN` (`gh variable set ...`), and
+create a GitHub environment called `production` that only `main` may deploy to.
+The deploy role can only update this app's stack, upload the code and the
+webpage, and clear CloudFront's cache; CloudFormation makes the changes with its
+own role, which may manage only the kinds of things in `template.yaml`. The Lambda's logs (one line per request,
 and one per question with its tokens and cost) are in CloudWatch:
 
 ```bash
@@ -318,6 +335,7 @@ src/nba_query_app/   application code (db/: migrations runner and data snapshots
                      accuracy.py, accuracy_cases.py: the accuracy test)
 web/                 the webpage (HTML, CSS, JavaScript; no framework)
 template.yaml        every AWS piece (SAM); samconfig.toml: deploy settings
+deploy/              the roles GitHub Actions deploys with (set up once)
 scripts/             build_lambda.sh (the Lambda package), deploy.sh
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests

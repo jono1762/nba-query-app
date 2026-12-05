@@ -1,0 +1,181 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  NBA Query App: lets GitHub Actions deploy the site (docs/PLAN.md step 18). Set up
+  once, by hand, with an admin login:
+    aws cloudformation deploy --stack-name nba-query-app-github --capabilities CAPABILITY_NAMED_IAM --template-file deploy/github-deploy-roles.yaml
+
+# How a deploy from GitHub signs in, with nothing secret stored in GitHub:
+#  1. Each workflow run gets a short-lived token from GitHub, signed by GitHub, saying
+#     which repository and environment it's running for (OIDC).
+#  2. AWS trusts GitHub's tokens (GitHubOidc) and lets a run in this repository's
+#     "production" environment take on GitHubDeployRole for up to an hour.
+#  3. GitHubDeployRole can't create anything itself: it can only ask CloudFormation
+#     to update the app's stack, upload the code and the webpage, and clear
+#     CloudFront's cache. CloudFormation makes the changes as CloudFormationRole,
+#     which may manage only the kinds of things template.yaml contains.
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: jono1762/nba-query-app
+  AppStackName:
+    Type: String
+    Default: nba-query-app
+
+Resources:
+  GitHubOidc:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # CloudFormation acts as this role when it changes the app's stack.
+  CloudFormationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: nba-query-app-cloudformation
+      Description: What CloudFormation may do when deploying the nba-query-app stack
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: manage-the-app-stack
+          PolicyDocument:
+            Statement:
+              - Sid: ExpandSamsShorthand # the template's Transform runs as this role too
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: TheApiFunction
+                Effect: Allow
+                Action: lambda:*
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*
+              - Sid: TheFunctionsRole
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateRole
+                  - iam:PassRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:GetRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:UpdateAssumeRolePolicy
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-*
+              - Sid: TheLogGroup
+                Effect: Allow
+                Action: logs:*
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}-*
+              - Sid: ListLogGroups
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: "*"
+              - Sid: TheWebBucket
+                Effect: Allow
+                Action: s3:*
+                Resource:
+                  - !Sub arn:aws:s3:::${AppStackName}-*
+                  - !Sub arn:aws:s3:::${AppStackName}-*/*
+              - Sid: ReadTheUploadedCode # Lambda fetches the zip SAM uploaded
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*
+              - Sid: CloudFront # distribution, origin access controls, request policy
+                Effect: Allow
+                Action: cloudfront:*
+                Resource: "*"
+
+  # GitHub Actions runs deploys as this role.
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: nba-query-app-github-deploy
+      Description: Deploys from GitHub Actions (main branch, production environment)
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubOidc
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+      Policies:
+        - PolicyName: deploy-the-app
+          PolicyDocument:
+            Statement:
+              - Sid: UpdateTheStacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:ListStackResources
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                Resource:
+                  - !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*
+                  - !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*
+                  - !Sub arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: CheckTemplates
+                Effect: Allow
+                Action:
+                  - cloudformation:ValidateTemplate
+                  - cloudformation:GetTemplateSummary
+                Resource: "*"
+              - Sid: HandTheWorkToCloudFormation
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt CloudFormationRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+              - Sid: UploadTheCode
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                Resource:
+                  - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*
+                  - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*
+              - Sid: UploadTheWebpage
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:aws:s3:::${AppStackName}-webbucket-*
+                  - !Sub arn:aws:s3:::${AppStackName}-webbucket-*/*
+              - Sid: ClearCloudFrontsCopy
+                Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/*
+
+Outputs:
+  GitHubDeployRoleArn:
+    Description: Set as the repository variable AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt GitHubDeployRole.Arn
+  CloudFormationRoleArn:
+    Description: Set as the repository variable CLOUDFORMATION_ROLE_ARN
+    Value: !GetAtt CloudFormationRole.Arn
