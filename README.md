@@ -211,6 +211,7 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      accuracy.py, accuracy_cases.py: the accuracy test)
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests
+docs/ARCHITECTURE.md how it works: a question's path, the safety layers, the data
 docs/PLAN.md         the build plan, decisions and progress
 docs/SCHEMA.md       every table, view and column in plain language
 spikes/              throwaway experiments and their findings (see spikes/FINDINGS.md)

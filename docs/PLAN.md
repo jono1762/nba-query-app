@@ -35,8 +35,8 @@ Decisions:
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
 | 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
-| 15 | Web API, plus `docs/ARCHITECTURE.md` | Next |
-| 16 | Webpage | |
+| 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
+| 16 | Webpage | Next |
 | 17 | Neon setup and first AWS deploy | |
 | 18 | Automatic deploys | |
 | 19 | Daily update | |
@@ -201,7 +201,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Limits: 10 questions per visitor per hour (cached answers included, so one visitor can't hog the site), and 150 questions a day sent to the AI for everyone together (Gemini Flash-Lite allows about 500 calls a day, a question takes about 2). The day is Pacific time, when Gemini's allowance resets. Both are settings. Visitors are counted by a hash of their IP address.
 - Saved answers are reused until the data version changes (new games loaded) or the day changes (US Eastern), since "this season" and ages depend on the date. Answers and refusals are saved, failures aren't. Nothing to clear by hand.
 - Error messages: every reply has a `status` and a `text` fit to show a visitor. The technical detail of a failure (e.g. the database's error) goes to the log, not the page. HTTP codes: 422 for an empty or over-long question, 429 over the visitor limit, 503 over the daily limit or when the AI is unavailable (both with the seconds to wait), 500 for anything unexpected.
-- Also write `docs/ARCHITECTURE.md` now that a question can travel the whole path. It covers the request flow, the safety layers, the data source, and the key decisions and why. Then trim `CLAUDE.md`'s Architecture section to a pointer plus code-level details. (Deferred until here so it describes the real system, not the plan.)
+- `docs/ARCHITECTURE.md` describes the system as built: the request flow, the safety layers, the data source, and the key decisions and why. `CLAUDE.md`'s Architecture section points to it and keeps the code-level details. (Written at this step so it describes the real system, not the plan.)
 
 **16. Webpage.** A question box, example questions, the plain-English answer with the results table under it, a "Show SQL" button, and friendly messages for refusals and limits. A note that dates are US dates, and "data up to <newest game>" from `meta.latest_game_date`.
 
