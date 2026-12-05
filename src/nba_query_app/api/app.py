@@ -12,8 +12,9 @@ A question goes through, in order:
 Every reply is JSON with a "status" ("answered", "refused", "failed" or "limited")
 and a "text" fit to show the visitor. Answers and refusals are 200; a question
 that's empty or too long, or a body that isn't {"question": "..."}, is 422; the AI
-being unavailable is 503 (with Retry-After), as is the daily limit; an unexpected
-error is 500. A failure's technical detail goes to the log, not to the visitor.
+being unavailable is 503 (with Retry-After), as is the daily limit; an address
+that doesn't exist is 404 (405 for the wrong method, e.g. GET /api/ask); an
+unexpected error is 500. A failure's technical detail goes to the log, not to the visitor.
 
 Two database logins: the read-only one (READER_DATABASE_URL) that AI-written SQL runs
 as, and the API's own (API_DATABASE_URL, role nba_api) for limits and saved answers,
@@ -41,6 +42,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 from nba_query_app.api.cache import data_version, question_key, save_response, saved_response
 from nba_query_app.api.limits import count_ai_question, count_visitor
@@ -75,6 +77,8 @@ FAILED_TEXT = {
 }
 ERROR_TEXT = "Something went wrong on our side. Please try again in a minute."
 BAD_REQUEST_TEXT = 'Send JSON like {"question": "Who scored the most points in 2025-26?"}.'
+NOT_FOUND_TEXT = "There's nothing here. Questions are POST /api/ask; data dates are GET /api/info."
+WRONG_METHOD_TEXT = "That address doesn't take this kind of request. Questions are POST /api/ask."
 
 
 @dataclass(frozen=True)
@@ -281,6 +285,16 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     def bad_request(request: Request, error: RequestValidationError) -> JSONResponse:
         return JSONResponse({"status": "failed", "text": BAD_REQUEST_TEXT}, status_code=422)
+
+    @app.exception_handler(HTTPException)
+    def http_error(request: Request, error: HTTPException) -> JSONResponse:
+        # FastAPI's own replies (unknown address, wrong method) in the same shape as ours.
+        text = {404: NOT_FOUND_TEXT, 405: WRONG_METHOD_TEXT}.get(error.status_code, ERROR_TEXT)
+        return JSONResponse(
+            {"status": "failed", "text": text},
+            status_code=error.status_code,
+            headers=getattr(error, "headers", None),
+        )
 
     return app
 

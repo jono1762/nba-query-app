@@ -18,6 +18,8 @@ from nba_query_app.api.app import (
     BAD_REQUEST_TEXT,
     ERROR_TEXT,
     FAILED_TEXT,
+    NOT_FOUND_TEXT,
+    WRONG_METHOD_TEXT,
     ApiConfig,
     _json_value,
     create_app,
@@ -241,6 +243,21 @@ def test_unexpected_error_is_500(logins: dict[str, str]) -> None:
 
     assert response.status_code == 500
     assert response.json() == {"status": "failed", "text": ERROR_TEXT}
+
+
+def test_unknown_address_is_404_in_the_same_shape(make_client: MakeClient) -> None:
+    response = make_client(FakeLlm()).get("/")
+
+    assert response.status_code == 404
+    assert response.json() == {"status": "failed", "text": NOT_FOUND_TEXT}
+
+
+def test_wrong_method_is_405_in_the_same_shape(make_client: MakeClient) -> None:
+    response = make_client(FakeLlm()).get("/api/ask")
+
+    assert response.status_code == 405
+    assert response.json() == {"status": "failed", "text": WRONG_METHOD_TEXT}
+    assert response.headers["Allow"] == "POST"
 
 
 def test_info(make_client: MakeClient) -> None:
