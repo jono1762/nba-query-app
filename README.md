@@ -61,6 +61,23 @@ uv run --env-file .env python -m nba_query_app.ask "Who scored the most points i
 It prints the answer, then the SQL the AI wrote, the result rows, and the AI calls,
 tokens and time used, with what it would cost if billing were on.
 
+### Accuracy test
+
+39 questions: 32 with known right answers and 7 the app should refuse
+(`src/nba_query_app/accuracy_cases.py`). Each answerable one has a hand-checked SQL query;
+both it and the app run against the real database, and the app's rows and its
+plain-English answer are compared with the correct query's result. About 75 AI
+calls from the free allowance for a full run, so it runs only by hand:
+
+```bash
+uv run --env-file .env python -m nba_query_app.accuracy            # all questions, ~12 min
+uv run --env-file .env python -m nba_query_app.accuracy --kind names   # one kind
+uv run --env-file .env python -m nba_query_app.accuracy --only magic-career-steals
+```
+
+It prints PASS or FAIL per question and the score by kind of question, and saves
+the details (SQL, rows, answers) to `accuracy_results/` (git-ignored).
+
 ## Database
 
 - `migrations/` holds numbered SQL files, applied in order, once each.
@@ -78,7 +95,7 @@ tokens and time used, with what it would cost if billing were on.
   rows. A total is NULL unless the stat was recorded in every one of the player's games.
 - `nba.stat_coverage` and `nba.stat_tracked_since` views: how completely each stat was
   recorded per season, and the season each became fully recorded (at least 98% of rows).
-  They drive the AI's refuse-or-caveat rules for early seasons.
+  They drive the AI's refusals and the app's "not recorded in every game" note for early seasons.
 - Roles (permission groups, no passwords):
   - `nba_reader`: read-only. All LLM-written SQL runs as a member of this role.
   - `nba_ingest`: can load data, but not change table structure.
@@ -92,10 +109,11 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
                      query/: SQL safety checker, read-only query runner, the AI's
-                     instructions and the question-answering flow,
+                     instructions, the question-answering flow and its checks,
                      llm/: AI model interface, Gemini client, retries and backup model,
                      cost estimates,
-                     ask.py: ask a question from the command line)
+                     ask.py: ask a question from the command line,
+                     accuracy.py, accuracy_cases.py: the accuracy test)
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests
 docs/PLAN.md         the build plan, decisions and progress

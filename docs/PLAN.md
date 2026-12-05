@@ -34,8 +34,8 @@ Decisions:
 | 11 | SQL safety checker | Done |
 | 12 | Connect Gemini (command-line first) | Done: `python -m nba_query_app.ask`, see `spikes/FINDINGS.md` |
 | 13 | Retries, refusals, cost logging | Done: retries and backup model, query repair, answer figures checked, usage log |
-| 14 | Accuracy test | Next |
-| 15 | Web API, plus `docs/ARCHITECTURE.md` | |
+| 14 | Accuracy test | Done: 39 questions with hand-checked SQL; 33/39 at first, 39/39 after the fixes |
+| 15 | Web API, plus `docs/ARCHITECTURE.md` | Next |
 | 16 | Webpage | |
 | 17 | Neon setup and first AWS deploy | |
 | 18 | Automatic deploys | |
@@ -180,17 +180,18 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Decided: retries and a backup model (`llm/resilient.py`): the main model, then `gemini-3.5-flash-lite` (its own free allowance), twice round with a 1-second pause, all within 25 seconds per question so the web version answers before API Gateway's 29-second cutoff. Overloads are usually per model, so the backup often replies when the main one doesn't. In the step 13 check every one of 60 questions got an answer; 9 needed the backup.
 - Decided: a query that fails (refused, a database error, a timeout), or whose name search matches no player at all, goes back to the AI once with the reason. Misspellings ("Alan Iversen") are corrected that way, only after the name as typed has been shown to match nobody; a name that exists but found no rows (a retired player "this season") isn't "corrected".
 - Decided: the answer's figures are checked in code (`query/grounding.py`): each must come from what the answer step was shown. The model had written Magic Johnson's official career steals (1,724) when the rows said 1,945. One retry, then a plain message with the rows. A rule in the instructions alone didn't hold.
-- Questions about stats before they were first recorded are refused ("blocks weren't tracked in 1962-63"). For a stat only partly recorded in the seasons asked about, the total comes from the game rows (the season-totals view leaves out any season with a gap: Kareem's career blocks came out as 1,027 instead of 3,037) and the answer says what was counted. Known issue: the AI also adds that caveat for players whose seasons are all after full recording (rookies, Nikola Jokic); deciding it in code is a candidate for after the accuracy test.
+- Questions about stats before they were first recorded are refused ("blocks weren't tracked in 1962-63"). For a stat only partly recorded in the seasons asked about, the total comes from the game rows (the season-totals view leaves out any season with a gap: Kareem's career blocks came out as 1,027 instead of 3,037) and the answer says what was counted. Our code decides that note (`query/recorded.py`), not the AI: only when a player in the result has games before the stat was fully recorded that lack it, within the seasons asked about. The AI kept adding it for players like Nikola Jokic, whose seasons were all fully recorded.
 - Accents are stripped from the question in our code, so "Dončić" always arrives as "Doncic".
 - "Today" in the prompt is US Eastern time (`seasons.nba_today()`), the NBA's calendar, wherever the app runs; game dates stay as NBA.com gives them, and the instructions say they're US dates. The `tzdata` package supplies the time-zone data for AWS.
 - Every question logs one line with models, calls, tries, tokens, time and what it would cost with billing on (about $0.002 a question at paid rates; $0 on the free tier).
 
 **14. Accuracy test.**
 - About 30 questions with known correct answers, plus about 6 the app *should refuse* (including stats asked about before they were recorded).
-- They run against a frozen copy of a few seasons, so the correct answers never change. The output is a score like "27/30".
+- Decided (2026-12-05): each question comes with a hand-checked correct SQL query, and both it and the app run against the real database, so the right answer is worked out fresh each run. That replaced the planned frozen copy of a few seasons: answers can't go stale, "this season" questions work, and it covers the full history without a second database to maintain. The output is a score like "27/30".
 - Each answer is checked twice: are the result rows right, and does the plain-English answer say only what the rows show?
 - Note which kinds of question fail (wrong table, misread stat, multi-step logic), since that decides what to improve: the instructions and examples, or an agent loop (see step 12).
 - It runs only when triggered by hand, to save the free AI allowance.
+- Result (2026-12-05): 33/39 on the first run. The failures were wrong queries, each fixed by a rule (empty values sorted first, a player's wins counted from the wrong table, the regular-season filter left out, a stat asked about before it existed) plus the recording note moved into code. Then 39/39. No agent loop needed for now. Details in `spikes/FINDINGS.md`.
 
 **15. Web API.** The `/api/ask` endpoint with rate limiting, caching, and clear error messages. Its tests use a fake AI.
 - Also write `docs/ARCHITECTURE.md` now that a question can travel the whole path. It covers the request flow, the safety layers, the data source, and the key decisions and why. Then trim `CLAUDE.md`'s Architecture section to a pointer plus code-level details. (Deferred until here so it describes the real system, not the plan.)
@@ -217,7 +218,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - **Upload the code as a zip, not a Docker image.** Simpler on AWS. Docker is still used locally and in testing.
 - **Season totals are calculated from game rows.** They always match the game data; rare edge cases may differ slightly from NBA.com.
 - **Answers are phrased by a second AI call.** Plain-English answers are much friendlier than a bare table, but every question takes at least two AI calls, which uses the free allowance twice as fast. The cache and the rate limits keep that in check. The phrasing call sees only the result rows, so it can't add facts from the AI's memory.
-- **Accuracy is tested on frozen data.** That keeps the score repeatable. Live data is checked in steps 7 and 19.
+- **Accuracy is tested on the live data, against correct queries.** Nothing to keep in sync, and answers never go stale. The cost: a correct query can itself be wrong, so each was checked against official figures where known, and the score can shift slightly as new games arrive.
 - **Full history, with gaps.** Going back to 1946-47 means many stats are "not recorded" for older games. The cost is extra AI rules and tests (steps 7, 13, 14) and storage: 286 MB with team box scores, about 56% of Neon's free 0.5 GB. Check the real limit in step 17.
 - **Downloads run from a home machine,** because of stats.nba.com's block on cloud servers. The website itself is fully in the cloud.
 

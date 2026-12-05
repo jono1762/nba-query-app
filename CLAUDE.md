@@ -17,11 +17,10 @@ Built so far:
 - data-quality checks
 - SQL safety checker, and a runner that runs checked SQL as the read-only user
 - Gemini client, AI instructions, and the two-call flow that answers a question, with a command-line version
-
 - retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
+- accuracy test: questions with hand-checked SQL, scored against the real app
 
 Not built yet:
-- accuracy eval
 - API and frontend
 - AWS deploy
 
@@ -45,6 +44,7 @@ uv run --env-file .env python -m nba_query_app.ingest.backfill [--from 2026-27] 
 uv run --env-file .env python -m nba_query_app.ingest.player_details   # player details only (first run ~2 h for birth dates)
 uv run --env-file .env python -m nba_query_app.quality      # data-quality report (read-only; the backfill also runs it)
 uv run --env-file .env python -m nba_query_app.ask "question"   # ask the real AI (up to 2 calls from the free allowance)
+uv run --env-file .env python -m nba_query_app.accuracy [--kind K] [--only ID]   # accuracy test: real AI, about 75 calls for all 39 questions
 ```
 
 The backfill makes real requests to stats.nba.com (about 340 for the full history, two per season and season type, roughly 10 minutes). Run it only when data is actually needed.
@@ -97,9 +97,9 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 
 **Team box scores** (`nba.team_game_stats`, one row per team per game) come straight from the team-level log, not from adding up player rows, so scores and team totals stay right in games where the source lost a player. A CHECK enforces `won = (pts > opponent_pts)`.
 
-**Season totals** are the view `nba.player_season_stats` (one row per player, season and season type, all teams combined), calculated from the game rows so the two always agree. A total is NULL unless the stat was recorded in every one of the player's games that season, so partial coverage never undercounts. It's a plain view, not a stored copy: a full-history scan takes about 0.5 s locally. The flip side: a career sum over the view drops the seasons left NULL, so for a stat only partly recorded then (e.g. Kareem's blocks: 1,027 from the view, 3,037 from the game rows) the AI is told to total `player_game_stats` instead and say what was counted.
+**Season totals** are the view `nba.player_season_stats` (one row per player, season and season type, all teams combined), calculated from the game rows so the two always agree. A total is NULL unless the stat was recorded in every one of the player's games that season, so partial coverage never undercounts. It's a plain view, not a stored copy: a full-history scan takes about 0.5 s locally. The flip side: a career sum over the view drops the seasons left NULL, so for a stat only partly recorded then (e.g. Kareem's blocks: 1,027 from the view, 3,037 from the game rows) the AI is told to total `player_game_stats` instead, and the code adds a note saying what was counted (`query/recorded.py`).
 
-**Stat coverage.** `nba.stat_coverage` (share of player rows with each stat, per season) and `nba.stat_tracked_since` (per stat: first season with any value, and the first season from which every season is at least 98% recorded) are computed from the data, never typed in. They drive the refuse-or-caveat rules for early seasons. The threshold is 98%, not 99%, because 1984-85 sits at about 98.5% for most stats (a few players have partial box scores all season).
+**Stat coverage.** `nba.stat_coverage` (share of player rows with each stat, per season) and `nba.stat_tracked_since` (per stat: first season with any value, and the first season from which every season is at least 98% recorded) are computed from the data, never typed in. They drive the AI's refusals and the recording note (`query/recorded.py`) for early seasons. The threshold is 98%, not 99%, because 1984-85 sits at about 98.5% for most stats (a few players have partial box scores all season).
 
 **Data-quality checks** (`quality.py`) are SQL queries that each return `(key, detail)` rows, one per violation: impossible values, points or rebounds that don't add up, values above all-time records, player points that don't add up to the team's score in the team log, team minutes that aren't a valid game length or (for player rows) fall well short of the game length (usually a player row missing from the source), uneven games per team, playoff games without an inferred round or whose round differs from the game ID (from 2001-02), players without details or a birth date, implausible ages (under 18 or over 45), draft years more than a year after a player's first season, and spot-checks against well-known official totals and champions (`KNOWN_TOTALS`, e.g. Kareem's 38,387 career points; `KNOWN_CHAMPIONS`). They only report; they never block a load or change data. Violations that were investigated and accepted go in `KNOWN_EXCEPTIONS` (a regex on the key, plus the reason), so new problems stand out. Queries get a `%(current_season)s` parameter, so a literal `%` must be written `%%`. The exit code is 1 if anything unexplained is found.
 
@@ -120,13 +120,17 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 1. build the instructions (`prompt.py`) with today's date (US Eastern), the season and the newest game;
 2. AI call 1 returns `{answerable, reason, sql}`; not answerable means status `refused`;
 3. `run_query` safety-checks and runs the SQL read-only. If it fails (refused, a database error, a timeout), or a name it searched for (`full_name ILIKE '%…%'`, found with `NAME_SEARCH`) matches no player at all, the SQL and the reason go back to the AI once (`repair_request`; `MAX_REPAIRS`, only with `MIN_REPAIR_SECONDS` left) and the corrected query runs instead. That's how misspellings ("Alan Iversen") get fixed: only after the name as typed has been shown to match nobody. A name that exists but found no rows (a retired player "this season") isn't repaired; that empty answer is right;
-4. AI call 2 phrases the answer from the rows only (plus call 1's note, e.g. which player it assumed).
+4. if the rows count a stat that wasn't recorded in every game they cover, `recorded.recording_note` adds a note saying so (see below);
+5. AI call 2 phrases the answer from the rows only (plus call 1's note, e.g. which player it assumed, and the recording note).
 - Failures (AI unreachable, a reply in the wrong shape, unsafe SQL, a database error or timeout) come back as status `failed`, not exceptions, so the calls and tokens used are still known. The rows are kept if only the second call failed. All of a question's AI calls share `QUESTION_SECONDS` (25 s), passed to each call as its `timeout`; `Answer.llm_attempts` counts tries, `llm_calls` replies.
 - The answer's figures are checked in code (`query/grounding.py`, `unsupported_figures`): every number must match one in what the answer step was shown (question, SQL, note, rows), allowing for rounding and fractions written as percentages; whole numbers up to 10 always pass. If one doesn't, the answer step gets one retry naming the figures, then the text becomes `UNGROUNDED_ANSWER` with the rows. The model had written Magic Johnson's official career steals (1,724) when the rows said 1,945.
 - Every question logs one JSON line on the `nba_query_app.usage` logger (`log_usage`): question (first 200 characters), status, models, calls, tries, tokens, `cost_usd` and seconds, so usage can be totalled per day (on AWS it lands in CloudWatch, Amazon's log store). `cost_usd` is what it would cost with billing on (`llm/prices.py`: US dollars per million tokens per model, thinking billed as output; an unlisted model gives `None` rather than a wrong figure). On the free tier the real cost is $0.
 - `conn` must be a read-only user's connection with no open transaction; the CLI connects with autocommit. The instructions are read from the database once per `TwoStepAnswerer`.
 - Questions are whitespace-collapsed and stripped of accents ("Dončić" becomes "Doncic", matching the stored names); empty ones or ones over 500 characters fail without an AI call.
 - `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result).
+- **The recording note** (`query/recorded.py`) is decided in code, because the AI added it for players whose seasons were all fully recorded (Nikola Jokic) even when told not to. `stats_used` finds the partly recorded stats (from `nba.stat_tracked_since`: first recorded before fully recorded) named in the SQL; the players are the text values in the rows; and a query checks whether any of their games before the stat was fully recorded lacks it, within the seasons and season types the SQL compares to literal values (`filtered_values`). If so, one sentence per stat, worded from the data ("Steals were recorded from 1970-71, and not in every game until 1983-84, so games without them aren't counted."). Team-only queries get no note.
+
+**Accuracy test** (`accuracy.py`, questions in `accuracy_cases.py`). Each `Case` has a question, a kind (for seeing which kinds fail) and a hand-checked correct query (`None` means the app should refuse). Both run against the real database each time, so answers never go stale and "this season" works; no frozen copy. `grade` checks two things: the rows (the app's rows hold the correct query's values in the same order; extra columns and later rows are fine; numbers within rounding; `any_of` for a team's abbreviation or name) and the answer (states the first row's values, isn't `UNGROUNDED_ANSWER`, has `answer_includes` and none of `answer_excludes`). Correct queries return only the deciding values, are regular season unless asked otherwise (as the AI is told), and mustn't repeat a worked example from `prompt.py`. A test runs every correct query through the safety checker on the empty schema. Results go to `accuracy_results/` (git-ignored).
 
 **The AI's instructions** (`query/prompt.py`).
 - Writing SQL: `sql_instructions(describe_schema(conn))` is the system prompt: rules, basketball definitions and five worked examples (written in `prompt.py`), then every `ALLOWED_TABLES` table and column with its COMMENT, read from the database, then `nba.stat_tracked_since` (when each stat was recorded, so early-season questions are refused without a query). `sql_request(question, QuestionContext)` adds today's date, the current season and `meta.latest_game_date`. The reply follows `SQL_REPLY_SCHEMA`: `{answerable, reason, sql}`.
@@ -161,7 +165,7 @@ Consequences of this setup:
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
 - **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
-- **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy eval runs only when triggered by hand.
+- **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.
 

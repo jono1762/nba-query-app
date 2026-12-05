@@ -624,3 +624,43 @@ season totals (Basketball-Reference):
   don't always add up to the official season totals in old data, like Wilt's and
   Hakeem's spot-check totals above.
 - The playoffs are the same: 12 of his 16 playoff games in 1979-80 have steals.
+
+## Accuracy test (2026-12-05)
+`python -m nba_query_app.accuracy`: 39 questions (32 with a hand-checked correct
+query, 7 that should be refused), run against the real app and database. Three full
+runs on the same day, each about 73 AI calls, $0.08 at paid rates, median 3 s and
+slowest about 13 s a question. Results in `accuracy_results/` (git-ignored).
+
+| Run | Score | Rows right | Change before it |
+|---|---|---|---|
+| 1 | 33/39 | 34/39 | (first run) |
+| 2 | 38/39 | 39/39 | four instruction fixes, below |
+| 3 | 39/39 | 39/39 | the recording note decided in code |
+
+What failed in run 1, by cause:
+- **Empty values sorted first (2).** "Who has the most career assists?" and "the
+  record for threes in one game" sorted highest first with plain `DESC`, which in
+  Postgres puts empty values first, so the top rows were 1940s players with nothing
+  recorded and the answer said "the data doesn't show it". Fixed: `DESC NULLS LAST`.
+- **Wrong table for a player's wins (1).** Fisher vs Duncan playoff wins went
+  through `playoff_series` (one row per series) and multiplied rows: 13,405 wins.
+  Fixed: count his `player_game_stats` rows by `won`.
+- **Regular-season filter left out (1).** Michael Jordan's points by opponent
+  counted the playoffs, giving Cleveland instead of Milwaukee. Fixed: every query
+  over games filters season_type, including breakdowns by opponent, team or season.
+- **A stat before it existed (1).** "How many three-pointers did Jerry West make?"
+  answered 0 (`coalesce` turned "not recorded" into 0), instead of refusing. Fixed:
+  refuse a career that ended before the stat was recorded, and never coalesce a
+  returned figure to 0.
+- **The recording note for a modern player (1).** Nikola Jokic's career steals came
+  with "steals were recorded from 1970-71, and not in every game until 1983-84",
+  though his seasons were all fully recorded; instructions against it didn't help.
+  Fixed in code (`query/recorded.py`): the note is added only when a player in the
+  rows has games lacking the stat before it was fully recorded, within the seasons
+  asked about. Magic Johnson and Moses Malone still get it; Jokic doesn't.
+
+Caveats on the score: the fixes were made after seeing these questions, so 39/39
+overstates how a new question would do (run 1's 33/39 is the fairer first look);
+each score is one run of a model that varies a little between runs; and multi-step
+questions are only 5 of the 39. No agent loop is needed for now: every failure was
+a wrong query that a rule fixed, not a question needing more than one query.
