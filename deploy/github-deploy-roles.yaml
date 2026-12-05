@@ -15,9 +15,13 @@ Description: >
 #     which may manage only the kinds of things template.yaml contains.
 
 Parameters:
-  GitHubRepository:
+  # GitHub's tokens name the repository with its owner's and its own permanent ID
+  # numbers as well as their names (GitHub's "immutable subject"), so if the repository
+  # were renamed or deleted, whoever took the old name couldn't deploy. Find them
+  # with: gh api repos/OWNER/REPO/actions/oidc/customization/sub (sub_claim_prefix).
+  GitHubSubjectPrefix:
     Type: String
-    Default: jono1762/nba-query-app
+    Default: repo:jono1762@153069960/nba-query-app@1462717544
   AppStackName:
     Type: String
     Default: nba-query-app
@@ -111,7 +115,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:production
       Policies:
         - PolicyName: deploy-the-app
           PolicyDocument:
