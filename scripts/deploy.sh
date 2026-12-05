@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Deploy the site to AWS: build the Lambda package, create or update everything in
-# template.yaml (sam deploy), upload the webpage to its S3 bucket, and clear
-# CloudFront's cached copy so visitors get the new one. Needs `aws login` first
-# (or, on GitHub, the deploy role). With CLOUDFORMATION_ROLE_ARN set, CloudFormation
-# makes the changes as that role (deploy/github-deploy-roles.yaml); GitHub sets it.
+# template.yaml (sam deploy), upload the webpage to its S3 bucket, clear
+# CloudFront's cached copy so visitors get the new one, and check the live API
+# answers. GitHub Actions runs it after every merge to main, signed in as the deploy
+# role; to run it by hand, `aws login` first.
+#
+# CLOUDFORMATION_ROLE_ARN, if set, is the role CloudFormation makes the changes as
+# (deploy/github-deploy-roles.yaml); GitHub sets it. By hand it can be left out:
+# CloudFormation keeps using the role the stack was last updated with.
 #
 #   scripts/deploy.sh            # deploy
 #   scripts/deploy.sh --preview  # only show what would change
