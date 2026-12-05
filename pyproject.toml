@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.1",
+    "mangum>=0.22.0",
     "nba-api>=1.10",
     "psycopg[binary]>=3.2",
     "requests>=2.31",
@@ -31,7 +32,12 @@ packages = ["src/nba_query_app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # FastAPI itself imports a module its telemetry library has deprecated; nothing to fix here.
-filterwarnings = ["ignore:The opentelemetry._logs module is deprecated:DeprecationWarning"]
+# Mangum checks for an event loop the old way, and makes one when that fails (as it does
+# from Python 3.14); only the warning on 3.12 and 3.13 is left.
+filterwarnings = [
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+    "ignore:There is no current event loop:DeprecationWarning:mangum",
+]
 
 [tool.ruff]
 line-length = 100

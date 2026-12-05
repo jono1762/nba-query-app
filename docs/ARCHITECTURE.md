@@ -30,8 +30,10 @@ On a home machine:  stats.nba.com ──► ingest/ (download, clean up, load) �
 ```
 
 Today it all runs locally (Postgres in Docker), with the API serving the webpage
-too. The plan is AWS Lambda for the API, S3 and CloudFront for the webpage, and Neon
-for Postgres (PLAN step 17).
+too. The plan (PLAN step 17), all in Sydney: S3 and CloudFront for the webpage; AWS
+Lambda for the API (`api/lambda_handler.py`), which CloudFront reaches at the
+function's own web address (its function URL), signing each request so that AWS
+refuses anyone else; and Neon for Postgres.
 
 ## A question, start to finish
 

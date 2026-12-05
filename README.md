@@ -230,7 +230,7 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      llm/: AI model interface, Gemini client, retries and backup model,
                      cost estimates,
                      api/: the web API (FastAPI), its per-visitor and daily limits
-                     and saved answers,
+                     and saved answers, and its AWS Lambda entry point,
                      ask.py: ask a question from the command line,
                      accuracy.py, accuracy_cases.py: the accuracy test)
 web/                 the webpage (HTML, CSS, JavaScript; no framework)

@@ -27,6 +27,7 @@ by two at once; on Lambda each instance takes one request at a time anyway.
 The visitor (for their hourly limit) is the connecting IP address, or on AWS, where
 every request comes through CloudFront (BEHIND_CLOUDFRONT), the address CloudFront
 reports in its CloudFront-Viewer-Address header (limits.viewer_address).
+lambda_handler.py runs this app on AWS Lambda.
 """
 
 import json

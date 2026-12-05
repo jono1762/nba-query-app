@@ -38,7 +38,7 @@ Decisions:
 | 14 | Accuracy test | Done: 40 questions with hand-checked SQL; 40/40 (33/39 on the first run), see `spikes/FINDINGS.md` |
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
 | 16 | Webpage | Done: `web/`, served locally with the API |
-| 17 | Neon setup and first AWS deploy | Next |
+| 17 | Neon setup and first AWS deploy | In progress: AWS and Neon accounts (Sydney), Lambda entry point |
 | 18 | Automatic deploys | |
 | 19 | Daily update | |
 | 20 | Polish | |

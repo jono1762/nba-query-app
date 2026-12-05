@@ -1,5 +1,6 @@
 """The web API end to end: a fake AI, and real logins in the reader and API roles."""
 
+import json
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import date
@@ -9,6 +10,7 @@ import psycopg
 import pytest
 from conftest import NbaData
 from fastapi.testclient import TestClient
+from mangum import Mangum
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from test_ask import TOP_SCORER, FakeLlm, sql_reply
@@ -257,6 +259,50 @@ def test_behind_cloudfront_without_the_header_uses_the_connecting_address(
 
     assert [r.status_code for r in responses] == [200, 429]
     assert "no usable cloudfront-viewer-address header" in caplog.text
+
+
+def function_url_event(method: str, path: str, body: str = "", headers=None) -> dict:
+    """A request as Lambda passes it on from a function URL (payload format 2.0)."""
+    return {
+        "version": "2.0",
+        "routeKey": "$default",
+        "rawPath": path,
+        "rawQueryString": "",
+        "headers": {"content-type": "application/json", "host": "example.lambda-url.aws"}
+        | (headers or {}),
+        "requestContext": {
+            "http": {
+                "method": method,
+                "path": path,
+                "protocol": "HTTP/1.1",
+                "sourceIp": "130.176.0.1",  # CloudFront's address, not the visitor's
+                "userAgent": "Amazon CloudFront",
+            },
+            "routeKey": "$default",
+            "stage": "$default",
+        },
+        "body": body,
+        "isBase64Encoded": False,
+    }
+
+
+def test_lambda_function_url_request_is_answered(logins: dict[str, str]) -> None:
+    config = make_config(logins, FakeLlm(sql_reply(TOP_SCORER), "Luka Doncic scored 73 points."))
+    handler = Mangum(create_app(lambda: config), lifespan="off")
+
+    reply = handler(
+        function_url_event(
+            "POST",
+            "/api/ask",
+            json.dumps({"question": "Who scored the most points in a game?"}),
+            viewer("203.0.113.7:51000"),
+        ),
+        None,
+    )
+
+    assert reply["statusCode"] == 200
+    assert json.loads(reply["body"])["text"] == "Luka Doncic scored 73 points."
+    assert handler(function_url_event("GET", "/nowhere"), None)["statusCode"] == 404
 
 
 def test_daily_limit_stops_new_questions_but_not_saved_ones(make_client: MakeClient) -> None:
