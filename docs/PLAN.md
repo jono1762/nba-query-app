@@ -63,7 +63,7 @@ Decisions:
 | **GitHub Actions** | Runs the checks and tests on every push to `main` and every pull request. Later it also deploys to AWS. **OIDC** lets GitHub sign in to AWS without storing an AWS password in GitHub. |
 | **Migrations** | Numbered SQL files that create or change the tables, run in order, so every database (local, CI, Neon) ends up identical. |
 | **Upsert** | "Insert, or update if it already exists." Loading the same data twice therefore never creates duplicates. |
-| **Eval / test set** | Questions whose right answer is already known (39 in the accuracy test). The app is run on them to get a score. |
+| **Eval / test set** | Questions whose right answer is already known (40 in the accuracy test). The app is run on them to get a score. |
 | **Spike** | A quick throwaway experiment to answer "does this even work?" before building on it. |
 | **NAT gateway / WAF / Secrets Manager** | AWS products that would cost money every month. The plan avoids all three. |
 
@@ -210,7 +210,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - A link with `?q=` asks that question when opened, then the question is removed from the address, so refreshing starts clean (and doesn't spend another question).
 - The questions asked in a browser tab are listed under the answer, kept in the browser only (session storage, gone when the tab closes). Clicking one, or using Back and Forward, shows its saved answer again without asking again, so revisiting costs nothing and doesn't count against the limits.
 - Eight example questions, each showing something different: this season's leaders, a champion, a team's record, player details (college), ages, a nickname, a comparison, and an honest refusal (blocks before they were recorded). Each was tried on the real app; all but the college one are accuracy-test questions.
-- Found while choosing them: "Who won the NBA Cup final in 2024-25?" got no answer. The final is at a neutral site, so neither team is stored as home or away, and the AI looked the teams up that way instead of through `team_game_stats`. To fix in the AI's instructions, with an accuracy-test question for it.
+- Found while choosing them: "Who won the NBA Cup final in 2024-25?" got no answer. The final is at a neutral site, so neither team is stored as home or away, and the AI looked the teams up that way. Fixed: the AI's instructions say to find a game's teams and winner in `team_game_stats`, and the accuracy test has the question.
 
 **17. Neon setup and first AWS deploy.** Test the Neon connection and its wake-up delay, check the real free storage limit, and copy the local data to it.
 - Before copying, rebuild the data from scratch into a new, empty local database (full backfill, about 10 minutes, and player details, about 2 hours for birth dates), run the data-quality report, and compare it with the current database (row counts per season, career totals, champions). That proves the current code alone produces the data, since the current database was built up in stages as the code changed, and it picks up any corrections NBA.com made to old box scores. The fresh database is the one copied to Neon.

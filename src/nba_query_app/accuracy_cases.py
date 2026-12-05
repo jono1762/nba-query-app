@@ -130,6 +130,16 @@ WHERE ps.season = '1997-98' AND ps.playoff_round_name = 'Finals'""",
         any_of=("winner_abbreviation", "name"),
     ),
     Case(
+        # A neutral-site game: no home or away team, so only the team rows say who won.
+        "nba-cup-2025",
+        "team",
+        "Who won the NBA Cup final in 2024-25?",
+        """SELECT t.team_abbreviation, tm.name FROM nba.team_game_stats t
+JOIN nba.games g USING (game_id) JOIN nba.teams tm ON tm.team_id = t.team_id
+WHERE g.season = '2024-25' AND g.season_type = 'NBA Cup Final' AND t.won""",
+        any_of=("team_abbreviation", "name"),
+    ),
+    Case(
         "finals-2016-top-scorer",
         "team",
         "Who scored the most points in the 2016 Finals?",

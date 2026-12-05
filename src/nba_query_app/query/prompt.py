@@ -126,6 +126,11 @@ How to answer common questions:
   for steals and blocks, which are NULL before they were recorded.
 - Team results, scores, margins, overtime: nba.team_game_stats joined to nba.games.
   Overtime games have minutes > 240.
+- A game's teams and its winner: nba.team_game_stats (one row per team, with won and
+  opponent_team_id). Never find them through nba.games.home_team_id or away_team_id:
+  both are NULL for neutral-site games (the NBA Cup final, games abroad). Use those
+  only for questions about home or away games.
+- NBA Cup champion: the team that won the season's 'NBA Cup Final' game.
 - Champions: the winner of the 'Finals' row in nba.playoff_series. Group by
   winner_team_id to count a franchise's titles (teams keep their ID when they move).
 - Teams: filter on nba.teams.name or abbreviation (current names); a team's games

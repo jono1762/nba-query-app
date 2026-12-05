@@ -175,7 +175,7 @@ from the saved copy, with no AI calls, until new data is loaded or the day chang
 
 ### Accuracy test
 
-39 questions: 32 with known right answers and 7 the app should refuse
+40 questions: 33 with known right answers and 7 the app should refuse
 (`src/nba_query_app/accuracy_cases.py`). Each answerable one has a hand-checked SQL query;
 both it and the app run against the real database, and the app's rows and its
 plain-English answer are compared with the correct query's result. About 75 AI
