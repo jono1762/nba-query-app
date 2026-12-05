@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   NBA Query App: the webpage (S3) and the web API (Lambda) behind one CloudFront
-  address. Deployed with scripts/deploy.sh; see docs/PLAN.md step 17.
+  address. Deployed by scripts/deploy.sh, which GitHub Actions runs after every
+  merge to main.
 
 # How a visitor's request travels:
 #   browser -> CloudFront -> /api/*  -> the Lambda's function URL (CloudFront signs

@@ -7,9 +7,17 @@ NBA data, and the answer comes from the query results.
 **Try it: https://d26a3381d7eiyo.cloudfront.net** (each visitor can ask 10 questions
 an hour).
 
-Status: works end to end on your own machine, in the browser or from the command
-line, and on AWS, deploying itself on every merge (steps 1-18 of `docs/PLAN.md`).
-The scheduled daily data update is next.
+The data covers every official game since 1946-47 (regular season, play-in, playoffs
+and the NBA Cup final), about 1.5 million player box-score rows, with player
+details such as position, height, college and draft. The site runs on AWS (Lambda
+and CloudFront, in Sydney) with the database on Neon, at no monthly cost, and every
+merge to `main` is tested and deployed automatically. A scheduled daily data update
+is in progress; until then the data is topped up by hand.
+
+How it works, from a question's path to the safety layers: `docs/ARCHITECTURE.md`.
+The build plan, with the decisions and trade-offs behind it: `docs/PLAN.md`.
+
+The rest of this file is for running it yourself.
 
 ## Getting started
 
@@ -188,13 +196,13 @@ Then open http://127.0.0.1:8000 (on Windows, in your normal browser: WSL passes 
 through). Also needs `API_DATABASE_URL` and `VISITOR_HASH_KEY` (the secret key for
 hashing visitors' IP addresses; any long random text) in `.env`.
 
-The page (`web/`: plain HTML, CSS and JavaScript, no framework) has the question box,
-example questions, the answer with the results table under it, and the SQL behind a
-"Show SQL" toggle. Refusals, limits and errors get a plain message. A note in the footer tells visitors
-that questions go to Google's Gemini, and Google may use them. Questions asked in a browser tab
-are listed under the answer ("Asked in this tab", kept in the browser only, until the
-tab closes): clicking one, or using Back and Forward, shows its answer again without
-asking again. Clear wipes the list and the page. A link like
+The page (`web/`: plain HTML, CSS and JavaScript, no framework) has the question
+box, example questions, the answer with the results table under it, and the SQL
+behind a "Show SQL" toggle. Refusals, limits and errors get a plain message. A note
+in the footer tells visitors that questions go to Google's Gemini, and Google may
+use them. Questions asked in a browser tab are listed under the answer ("Asked in
+this tab", kept in the browser only, until the tab closes): clicking one, or using
+Back and Forward, shows its answer again without asking again. Clear wipes the list and the page. A link like
 `http://127.0.0.1:8000/?q=Who+won+the+1998+NBA+championship` asks that question
 when opened; refreshing the page then starts clean.
 
@@ -203,7 +211,6 @@ when opened; refreshing the page then starts clean.
 What the page uses, served by the same command:
 
 ```bash
-
 curl -X POST localhost:8000/api/ask -H 'content-type: application/json' \
   -d '{"question": "Who scored the most points in 2025-26?"}'
 curl localhost:8000/api/info     # newest game in the data, today, the season
@@ -214,7 +221,8 @@ curl localhost:8000/api/info     # newest game in the data, today, the season
 `truncated` and `cached`. Limits, both settings in `.env`:
 - `QUESTIONS_PER_VISITOR_PER_HOUR` (default 10) per visitor (IP address, or its /64
   block for IPv6; only a keyed hash is stored; on AWS, the address CloudFront
-  reports, since every request comes from CloudFront), cached answers included. Over it: HTTP 429 with `Retry-After` (seconds to wait).
+  reports, since every request comes from CloudFront), cached answers included.
+  Over it: HTTP 429 with `Retry-After` (seconds to wait).
 - `AI_QUESTIONS_PER_DAY` (default 150) for everyone together, counting only
   questions that go to the AI; the day is Pacific time, when Gemini's allowance
   resets. Over it: HTTP 503, while already-saved answers still work.
@@ -274,8 +282,8 @@ the web API on Lambda, both behind one CloudFront address, with the data on Neon
 `template.yaml` describes every AWS piece (SAM, "infrastructure as code").
 
 One-time setup, besides the AWS and Neon accounts:
-1. `aws login --remote --region ap-southeast-2` (run it in your own terminal: it
-   asks you to paste a code). The `aws` and `sam` commands use that sign-in.
+1. Sign the `aws` and `sam` commands in to your AWS account, e.g.
+   `aws login --region ap-southeast-2` (temporary credentials, no stored keys).
 2. Neon: set `NEON_DATABASE_URL` in `.env`, then run `migrate --neon`,
    `snapshot restore --neon` and `db.app_logins` (see "Keeping the data up to
    date"), and add the Gemini key to Parameter Store as `/nba-query-app/GEMINI_API_KEY`.
@@ -305,8 +313,10 @@ then set the two role addresses it outputs as the repository variables
 create a GitHub environment called `production` that only `main` may deploy to.
 The deploy role can only update this app's stack, upload the code and the
 webpage, and clear CloudFront's cache; CloudFormation makes the changes with its
-own role, which may manage only the kinds of things in `template.yaml`. The Lambda's logs (one line per request,
-and one per question with its tokens and cost) are in CloudWatch:
+own role, which may manage only the kinds of things in `template.yaml`.
+
+The Lambda's logs (one line per request, and one per question with its tokens and
+cost) are in CloudWatch:
 
 ```bash
 aws logs tail /aws/lambda/nba-query-app-api --since 1h --follow
@@ -321,7 +331,8 @@ signing each request, and AWS refuses any request it didn't sign.
 ## Project layout
 
 ```
-src/nba_query_app/   application code (db/: migrations runner and data snapshots, ingest/: NBA data loading,
+src/nba_query_app/   application code (db/: migrations runner and data snapshots,
+                     ingest/: NBA data loading,
                      quality.py: data-quality checks,
                      names.py: player names stored without accents,
                      terminal.py: command-line output that never lags behind,

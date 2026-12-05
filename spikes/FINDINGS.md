@@ -24,7 +24,7 @@ Run on 2026-11-18 from a home connection (WSL2 on Windows).
   - Only regular season was fetched. Playoffs need a second call per season
     (`season_type_all_star="Playoffs"`).
 
-## cdn.nba.com (planned daily-update source): blocked
+## cdn.nba.com (considered for the daily update): blocked
 - Every endpoint tried returned **HTTP 403 Forbidden** from the home connection:
   the season schedule and today's scoreboard, with and without browser-like
   headers (User-Agent, Referer, Origin). There was no proxy in the way.
@@ -376,7 +376,8 @@ Script: `spikes/gemini_free_tier.py` (`probe`, then `format basic|hard <model> .
     `playoff_round_name = 'Finals'`); 3.5-lite used the whole playoffs (26.3).
   - Jokić's 2024-25 triple-doubles: both returned 0 (really 34) because they
     matched `full_name = 'Nikola Jokic'` without the accent. Both full Flash models
-    handled the accent. This is what the planned player-name lookup is for.
+    handled the accent. (Since fixed: names are stored without accents, and the AI
+    matches them with "contains", `full_name ILIKE '%Jokic%'`.)
   - "2026 NBA Cup final": both returned no rows; it's played in December.
 - **Speed.** Lite models don't "think" by default: about 2-8 s for 3.1-lite, 4-14 s
   for 3.5-lite. The full Flash models think first (150-6,800 thinking tokens) and
