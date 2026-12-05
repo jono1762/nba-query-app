@@ -49,3 +49,38 @@ jobs:
 
       - name: Run tests
         run: uv run pytest
+
+  # After the checks pass on main (a merge), deploy to AWS. GitHub signs in to AWS
+  # with a short-lived token (OIDC) as the role in deploy/github-deploy-roles.yaml;
+  # no AWS password or key is stored in GitHub.
+  deploy:
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production # the deploy role trusts only this environment
+    concurrency:
+      group: deploy # one deploy at a time; a newer one waits for the running one
+      cancel-in-progress: false
+    permissions:
+      id-token: write # to get the OIDC token
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install SAM
+        run: uv tool install aws-sam-cli==1.174.1
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+
+      - name: Deploy
+        run: scripts/deploy.sh
+        env:
+          CLOUDFORMATION_ROLE_ARN: ${{ vars.CLOUDFORMATION_ROLE_ARN }}

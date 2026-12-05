@@ -10,4 +10,5 @@ capabilities = "CAPABILITY_IAM"  # the stack creates the Lambda's own role
 resolve_s3 = true  # SAM keeps a bucket for uploading the code
 s3_prefix = "nba-query-app"
 confirm_changeset = false
+tags = "project=nba-query-app"  # on every resource, e.g. to filter AWS cost reports
 fail_on_empty_changeset = false

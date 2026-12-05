@@ -39,7 +39,7 @@ Decisions:
 | 15 | Web API, plus `docs/ARCHITECTURE.md` | Done: `POST /api/ask`, `GET /api/info`, limits, saved answers, see `docs/ARCHITECTURE.md` |
 | 16 | Webpage | Done: `web/`, served locally with the API |
 | 17 | Neon setup and first AWS deploy | Done: live on AWS (Sydney), data on Neon, snapshots published |
-| 18 | Automatic deploys | |
+| 18 | Automatic deploys | Done: every merge to `main` deploys from GitHub Actions (OIDC, no stored keys) |
 | 19 | Daily update | |
 | 20 | Polish | |
 
@@ -226,6 +226,7 @@ So each question takes two AI calls: write the SQL, then phrase the answer (plus
 - Done (2026-12-05): deployed by hand. Checked: the page and API work through CloudFront; calling the function URL directly gets 403; three requests with different forged `CloudFront-Viewer-Address` values counted as one visitor, so CloudFront overwrites it; a new question takes about 9 s, a saved one 0.5 s; a cold start adds about 5 s to the first request (2.2 s loading the code, then SSM, Neon and the AI's instructions). The first attempt failed because CloudFront won't let an origin request policy list `x-amz-content-sha256` (it uses that header itself). The address stays CloudFront's own (`https://<id>.cloudfront.net`) for now (decided 2026-12-05): a custom name needs a domain (about A$15-25 a year, the project's only cost), then a free ACM certificate in `template.yaml` and a CNAME at the registrar's free DNS (not Route 53, US$0.50 a month). Neon's wake-up looked like about half a second, but it may not have been asleep yet; measure again after a long quiet spell.
 
 **18. Automatic deploys** whenever code is merged to `main`.
+- Done (2026-12-05): CI's `deploy` job runs after the checks on every push to `main` and runs `scripts/deploy.sh`, which ends by calling the live `/api/info`. GitHub signs in with OIDC (a short-lived token per run; no AWS keys stored in GitHub) as a role trusted only for this repository's `production` environment, which only `main` may use. That role can only update the app's stack, upload the code and webpage and clear CloudFront's cache; CloudFormation makes the changes with its own role, limited to the kinds of resources `template.yaml` has. Both roles are in `deploy/github-deploy-roles.yaml`, set up once by hand. Checked with AWS's policy simulator that the deploy role can do what a deploy needs and can't touch the Lambda directly, create roles, read the secrets or change its own roles. Every resource is tagged `project=nba-query-app`, for filtering AWS's cost reports.
 
 **19. Daily update.** A scheduled task on the home machine, mid-afternoon Perth time (after the last US games have finished), fetches the current season, upserts it, and so retires the saved answers (new data means a new data version). Missed days catch up automatically, and a failed run leaves the data as it was, a day older.
 - **A notification only when something needs a person** (email or a Windows notification): the update failed (NBA.com down or blocking, or a row tripped a rule), or the data-quality report found something not seen before. Nothing on a normal day, so the update needs no watching. If it's ignored, the site keeps working and shows "data up to <date>".
