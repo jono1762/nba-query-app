@@ -31,9 +31,10 @@ NO_USAGE = Usage(0, 0, 0)
 @dataclass(frozen=True)
 class LlmReply:
     text: str
-    model: str
+    model: str  # the model that replied (with a backup model, maybe not the first one)
     usage: Usage
     seconds: float
+    attempts: int = 1  # tries it took, counting overloaded or timed-out ones
 
 
 class LlmError(Exception):
@@ -50,7 +51,13 @@ class LlmQuotaError(LlmError):
 
 class LlmClient(Protocol):
     def generate(
-        self, *, system: str, prompt: str, json_schema: dict[str, Any] | None = None
+        self,
+        *,
+        system: str,
+        prompt: str,
+        json_schema: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> LlmReply:
-        """One call. With json_schema, the reply text is JSON that follows it."""
+        """One call. With json_schema, the reply text is JSON that follows it.
+        `timeout` caps the seconds it may take (LlmUnavailableError after that)."""
         ...

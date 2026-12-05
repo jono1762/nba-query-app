@@ -7,16 +7,24 @@ used). `TwoStepAnswerer` is the base strategy (see docs/PLAN.md step 12):
 1. Build the instructions (prompt.py), with today's date, the current season and
    the newest game.
 2. AI call 1 writes the SQL, or says the question can't be answered.
-3. The SQL is safety-checked and run read-only (run.py).
-4. AI call 2 phrases the answer from the result rows only.
+3. The SQL is safety-checked and run read-only (run.py). If it fails (refused,
+   a database error, a timeout), or a name it searched for matches no player
+   (likely a misspelling: "Alan Iversen"), it goes back to the AI once with the
+   reason, and the corrected query is run instead.
+4. AI call 2 phrases the answer from the result rows only. The code checks that
+   every figure in it comes from what it was shown (grounding.py); if not, it gets
+   one retry, then the user gets a plain message and the rows instead.
 
 A different strategy (e.g. an agent that may run several queries) can replace it
 without touching the callers. Failures come back as an Answer with status
 "failed" rather than an exception, so the calls and tokens used are still known.
-Retrying a failed query is step 13.
+All of a question's AI calls share a QUESTION_SECONDS budget; retries and the
+backup model are the LlmClient's job (llm/resilient.py).
 """
 
 import json
+import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,20 +34,39 @@ from typing import Any, Literal, Protocol
 import psycopg
 
 from nba_query_app.llm.client import NO_USAGE, LlmClient, LlmError, LlmReply, Usage
+from nba_query_app.llm.prices import cost_usd
+from nba_query_app.names import strip_accents
+from nba_query_app.query.grounding import unsupported_figures
 from nba_query_app.query.prompt import (
     ANSWER_INSTRUCTIONS,
     SQL_REPLY_SCHEMA,
     QuestionContext,
     answer_request,
     describe_schema,
+    no_player_matched,
+    repair_request,
     sql_instructions,
     sql_request,
 )
-from nba_query_app.query.run import QueryTimeoutError, run_query
+from nba_query_app.query.run import QueryResult, QueryTimeoutError, run_query
 from nba_query_app.query.safety import UnsafeSqlError
-from nba_query_app.seasons import season_for_date
+from nba_query_app.seasons import nba_today, season_for_date
 
 MAX_QUESTION_LENGTH = 500
+usage_log = logging.getLogger("nba_query_app.usage")
+# Seconds all of a question's AI calls may take together (with retries), so the
+# web version answers before API Gateway cuts the request off at 29 s.
+QUESTION_SECONDS = 25.0
+# A query that fails, or whose name search matches no player, goes back to the AI
+# with the reason this many times, if at least MIN_REPAIR_SECONDS are left.
+MAX_REPAIRS = 1
+# Shown instead of an answer that keeps using figures not in the rows.
+UNGROUNDED_ANSWER = (
+    "The AI couldn't word an answer that sticks to the results, so here they are as they came back."
+)
+MIN_REPAIR_SECONDS = 6.0
+# A name search the AI writes: full_name ILIKE '%Luka Doncic%' ('' is a quote).
+NAME_SEARCH = re.compile(r"full_name\s+I?LIKE\s+'%((?:[^'%]|'')+)%'", re.IGNORECASE)
 
 Status = Literal["answered", "refused", "failed"]
 
@@ -55,8 +82,10 @@ class Answer:
     rows: list[tuple[Any, ...]] = field(default_factory=list)
     truncated: bool = False  # the query had more rows than were fetched
     model: str | None = None
-    llm_calls: int = 0
+    llm_calls: int = 0  # replies received
+    llm_attempts: int = 0  # tries, counting overloaded or timed-out ones
     usage: Usage = NO_USAGE
+    cost_usd: float | None = 0.0  # if paid (llm/prices.py); None if a model isn't priced
     seconds: float = 0.0
 
 
@@ -71,7 +100,7 @@ class TwoStepAnswerer:
         self,
         llm: LlmClient,
         conn: psycopg.Connection,
-        today: Callable[[], date] = date.today,
+        today: Callable[[], date] = nba_today,
     ) -> None:
         self._llm = llm
         self._conn = conn
@@ -80,7 +109,9 @@ class TwoStepAnswerer:
 
     def ask(self, question: str) -> Answer:
         started = time.perf_counter()
-        question = " ".join(question.split())
+        # Stored names have no accents (names.py), so neither does the question the
+        # AI sees: "Dončić" arrives as "Doncic".
+        question = strip_accents(" ".join(question.split()))
         if not question:
             return Answer(question, "failed", "Please ask a question.")
         if len(question) > MAX_QUESTION_LENGTH:
@@ -90,45 +121,64 @@ class TwoStepAnswerer:
 
         calls: list[LlmReply] = []
 
+        def time_left() -> float:
+            return QUESTION_SECONDS - (time.perf_counter() - started)
+
         def finish(status: Status, text: str, **rest: Any) -> Answer:
-            return Answer(
+            costs = [cost_usd(c.model, c.usage) for c in calls]
+            answer = Answer(
                 question,
                 status,
                 text,
                 model=calls[-1].model if calls else None,
                 llm_calls=len(calls),
+                llm_attempts=sum(c.attempts for c in calls),
                 usage=sum((c.usage for c in calls), NO_USAGE),
+                cost_usd=None if None in costs else sum(costs),
                 seconds=time.perf_counter() - started,
                 **rest,
             )
+            log_usage(answer, [c.model for c in calls])
+            return answer
 
-        try:
-            calls.append(
-                self._llm.generate(
-                    system=self._sql_instructions(),
-                    prompt=sql_request(question, self._context()),
-                    json_schema=SQL_REPLY_SCHEMA,
+        context = self._context()
+        prompt = sql_request(question, context)
+        repairs_left = MAX_REPAIRS
+        while True:
+            try:
+                calls.append(
+                    self._llm.generate(
+                        system=self._sql_instructions(),
+                        prompt=prompt,
+                        json_schema=SQL_REPLY_SCHEMA,
+                        timeout=time_left(),
+                    )
                 )
-            )
-        except LlmError as error:
-            return finish("failed", f"The AI couldn't be reached: {error}")
+            except LlmError as error:
+                return finish("failed", f"The AI couldn't be reached: {error}")
 
-        reply = _parse_sql_reply(calls[-1].text)
-        if reply is None:
-            return finish("failed", "The AI's reply wasn't in the expected format.")
-        answerable, reason, sql = reply
-        if not answerable:
-            return finish("refused", reason or "That question can't be answered from this data.")
+            reply = _parse_sql_reply(calls[-1].text)
+            if reply is None:
+                return finish("failed", "The AI's reply wasn't in the expected format.")
+            answerable, reason, sql = reply
+            if not answerable:
+                return finish(
+                    "refused", reason or "That question can't be answered from this data."
+                )
 
-        try:
-            result = run_query(self._conn, sql)
-        except UnsafeSqlError as error:
-            return finish("failed", f"The query was refused by the safety check: {error}", sql=sql)
-        except QueryTimeoutError as error:
-            return finish("failed", str(error), sql=sql)
-        except psycopg.Error as error:
-            first_line = str(error).splitlines()[0] if str(error) else type(error).__name__
-            return finish("failed", f"The query failed: {first_line}", sql=sql)
+            failure, result = self._run(sql)
+            if result is not None and not result.rows:
+                missing = self._names_matching_nobody(sql)
+                if missing:
+                    failure = no_player_matched(missing)
+            if failure is None:
+                break
+            if repairs_left == 0 or time_left() < MIN_REPAIR_SECONDS:
+                if result is None:  # the query itself failed
+                    return finish("failed", failure, sql=sql)
+                break  # still no player matched: answer from the empty rows
+            repairs_left -= 1
+            prompt = repair_request(question, context, sql, failure)
 
         found = {
             "sql": sql,
@@ -136,16 +186,58 @@ class TwoStepAnswerer:
             "rows": result.rows,
             "truncated": result.truncated,
         }
-        try:
-            calls.append(
-                self._llm.generate(
-                    system=ANSWER_INSTRUCTIONS,
-                    prompt=answer_request(question, sql, result, note=reason),
+        # The answer may only use figures from what it was shown (grounding.py): the
+        # question, SQL, note and rows. One retry if it doesn't, then a plain message.
+        prompt = answer_request(question, sql, result, note=reason)
+        for attempt in range(2):
+            try:
+                calls.append(
+                    self._llm.generate(
+                        system=ANSWER_INSTRUCTIONS, prompt=prompt, timeout=time_left()
+                    )
                 )
-            )
-        except LlmError as error:
-            return finish("failed", f"The AI couldn't phrase the answer: {error}", **found)
-        return finish("answered", calls[-1].text.strip(), **found)
+            except LlmError as error:
+                return finish("failed", f"The AI couldn't phrase the answer: {error}", **found)
+            text = calls[-1].text.strip()
+            invented = unsupported_figures(text, [prompt])
+            if not invented:
+                return finish("answered", text, **found)
+            if attempt == 0 and time_left() >= MIN_REPAIR_SECONDS:
+                prompt = (
+                    f"{prompt}\n\nYour previous answer used figures that aren't in the result "
+                    f"rows: {', '.join(invented)}. Answer again, using only the rows."
+                )
+            else:
+                break
+        return finish("answered", UNGROUNDED_ANSWER, **found)
+
+    def _run(self, sql: str) -> tuple[str | None, QueryResult | None]:
+        """(None, result), or (what went wrong, None): words fit to show the AI."""
+        try:
+            return None, run_query(self._conn, sql)
+        except UnsafeSqlError as error:
+            return f"The query was refused by the safety check: {error}", None
+        except QueryTimeoutError as error:
+            return str(error), None
+        except psycopg.Error as error:
+            first_line = str(error).splitlines()[0] if str(error) else type(error).__name__
+            return f"The query failed: {first_line}", None
+
+    def _names_matching_nobody(self, sql: str) -> list[str]:
+        """The names the query searched for (full_name ILIKE '%...%') that no player's
+        name contains. A name that exists but found no rows (a retired player "this
+        season") isn't one: that empty answer is right."""
+        names = [n.replace("''", "'") for n in NAME_SEARCH.findall(sql)]
+        missing = [
+            name
+            for name in dict.fromkeys(names)
+            if not self._conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM nba.players WHERE full_name ILIKE %s)",
+                (f"%{name}%",),
+            ).fetchone()[0]
+        ]
+        self._conn.rollback()  # leave no transaction open (run_query needs that)
+        return missing
 
     def _sql_instructions(self) -> str:
         if self._instructions is None:
@@ -157,6 +249,28 @@ class TwoStepAnswerer:
         self._conn.rollback()  # leave no transaction open (run_query needs that)
         today = self._today()
         return QuestionContext(today, season_for_date(today), row[0] if row else None)
+
+
+def log_usage(answer: Answer, models: list[str]) -> None:
+    """One JSON line per question on the "nba_query_app.usage" logger: what it cost
+    in calls, tries, tokens, money (if paid) and time. On AWS it lands in the logs
+    (CloudWatch), so usage can be totalled per day."""
+    usage_log.info(
+        json.dumps(
+            {
+                "question": answer.question[:200],
+                "status": answer.status,
+                "models": models,
+                "llm_calls": answer.llm_calls,
+                "llm_attempts": answer.llm_attempts,
+                "input_tokens": answer.usage.input_tokens,
+                "output_tokens": answer.usage.output_tokens,
+                "thinking_tokens": answer.usage.thinking_tokens,
+                "cost_usd": None if answer.cost_usd is None else round(answer.cost_usd, 6),
+                "seconds": round(answer.seconds, 2),
+            }
+        )
+    )
 
 
 def _parse_sql_reply(text: str) -> tuple[bool, str, str] | None:

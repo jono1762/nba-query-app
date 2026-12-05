@@ -51,14 +51,15 @@ blocks a load.
 
 From the command line, against the real AI and the local database. Needs
 `GEMINI_API_KEY` and `READER_DATABASE_URL` in `.env`. Each question uses up to two
-AI calls from the Gemini free allowance.
+AI calls from the Gemini free allowance, plus retries when Gemini is overloaded
+(trying a backup model, `GEMINI_FALLBACK_MODEL`, as well).
 
 ```bash
 uv run --env-file .env python -m nba_query_app.ask "Who scored the most points in 2025-26?"
 ```
 
-It prints the answer, then the SQL the AI wrote, the result rows, and the AI calls
-and tokens used.
+It prints the answer, then the SQL the AI wrote, the result rows, and the AI calls,
+tokens and time used, with what it would cost if billing were on.
 
 ## Database
 
@@ -92,7 +93,8 @@ src/nba_query_app/   application code (db/: migrations runner, ingest/: NBA data
                      names.py: player names stored without accents,
                      query/: SQL safety checker, read-only query runner, the AI's
                      instructions and the question-answering flow,
-                     llm/: AI model interface and Gemini client,
+                     llm/: AI model interface, Gemini client, retries and backup model,
+                     cost estimates,
                      ask.py: ask a question from the command line)
 migrations/          database schema changes (numbered SQL files)
 tests/               automated tests

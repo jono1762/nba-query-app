@@ -7,11 +7,14 @@ import psycopg
 from conftest import NbaData
 
 from nba_query_app.query.prompt import (
+    ANSWER_INSTRUCTIONS,
     ANSWER_MAX_ROWS,
     EXAMPLES,
     QuestionContext,
     answer_request,
     describe_schema,
+    no_player_matched,
+    repair_request,
     sql_instructions,
     sql_request,
 )
@@ -49,7 +52,7 @@ def test_schema_leaves_no_transaction_open(nba_data: NbaData) -> None:
 
 def test_examples_pass_the_safety_checker() -> None:
     queries = [q.strip() for q in re.split(r"\nQuestion: .*\n(?:\(.*\)\n)?", EXAMPLES)[1:]]
-    assert len(queries) == 4
+    assert len(queries) == 5
     for sql in queries:
         check_sql(sql)
 
@@ -62,7 +65,7 @@ def test_request_has_the_date_season_and_latest_game() -> None:
     request = sql_request("How many points did Eddie Johnson score?", CONTEXT)
 
     assert request.splitlines() == [
-        "Today is 2026-11-23. The current season is 2026-27.",
+        "Today is 2026-11-23 (US Eastern time). The current season is 2026-27.",
         "The newest game in the database was played on 2026-11-20.",
         "",
         "Question: How many points did Eddie Johnson score?",
@@ -119,3 +122,31 @@ def test_answer_request_passes_on_the_query_note() -> None:
 
     assert "Query note: Assuming LeBron James" in request
     assert "Query note" not in answer_request("q", "SELECT ...", result)
+
+
+def test_repair_request_shows_the_failed_query_and_why() -> None:
+    request = repair_request("Points by Alan Iversen?", CONTEXT, "SELECT 1", "It broke.")
+
+    assert request.splitlines() == [
+        "Today is 2026-11-23 (US Eastern time). The current season is 2026-27.",
+        "The newest game in the database was played on 2026-11-20.",
+        "",
+        "Your previous query for this question:",
+        "SELECT 1",
+        "",
+        "It broke. Write a corrected query, in the same reply format.",
+        "",
+        "Question: Points by Alan Iversen?",
+    ]
+
+
+def test_no_player_matched_names_the_searches() -> None:
+    reason = no_player_matched(["Alan Iversen", "Dybanza"])
+    assert "no player's name contains 'Alan Iversen', 'Dybanza'" in reason
+
+
+def test_partly_recorded_stats_are_totalled_from_the_games_with_a_caveat() -> None:
+    instructions = sql_instructions("SCHEMA")
+    assert "total it from nba.player_game_stats joined to nba.games" in instructions
+    assert "keeping the season_type filter" in instructions
+    assert "wasn't fully recorded" in ANSWER_INSTRUCTIONS

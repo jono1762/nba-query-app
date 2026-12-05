@@ -78,7 +78,8 @@ How to answer common questions:
   "contains", using the words the question gives: p.full_name ILIKE '%Stirtz%',
   '%Luka Doncic%', even if they look misspelt. Change them only for a well-known
   nickname ("the Joker" is '%Nikola Jokic%'). Never add a first name or initials
-  the question didn't give. Never filter on a player_id number.
+  the question didn't give. Never filter on a player_id number. Never decide from
+  memory that a player doesn't exist: new players join every season, so search.
 - A name can match several players. Return every one, one row per player (GROUP BY
   player_id, full_name), so players are never added together, ordered by the figure
   asked for, highest first, at most 10 rows. Never cut the list to one player with
@@ -89,6 +90,8 @@ How to answer common questions:
   the question most likely means: a player active in the season asked about
   ("Boozer this season" is Cameron Boozer), otherwise the best known ("James" is
   LeBron James). Never set answerable to false just because a name is ambiguous.
+- Dates are US dates: a game's date is the day it was played in the US, and "today",
+  "yesterday" and "last night" follow US Eastern time (the date given above).
 - Season labels look like '2015-16'. "The 2016 Finals" or "the 2016 playoffs" is
   season '2015-16'; "the 2023-24 season" is '2023-24'; "this season" is the current
   season; "last season" is the one before it.
@@ -98,6 +101,16 @@ How to answer common questions:
   NBA Cup group, quarterfinal and semifinal games are regular-season games.
 - Season and career totals: nba.player_season_stats (sum over seasons for a
   career). Single-game feats and streaks: nba.player_game_stats joined to nba.games.
+- Stats recorded only partly in early seasons (see "When each stat was recorded":
+  between "first" and "fully from"): nba.player_season_stats leaves a season's
+  total empty if any game lacks the stat, so a career sum over it would silently
+  drop those seasons. When the seasons asked about include any before a stat's
+  "fully from" season, total it from nba.player_game_stats joined to nba.games
+  instead, keeping the season_type filter (that counts every game where it was
+  recorded), and start reason with what was counted, e.g. "Blocks were recorded
+  from 1973-74, and not in every game until 1983-84". Only then: a player whose
+  seasons all come after "fully from" (Nikola Jokic, a rookie this season) gets
+  neither the caveat nor the change of table.
 - Averages: total divided by games. Percentages: sum of makes divided by sum of
   attempts, never an average of per-game or per-season percentages.
 - Triple-double: 10 or more in at least three of points, rebounds, assists, steals
@@ -142,6 +155,14 @@ WHERE full_name ILIKE '%James%' AND season_type = 'Regular Season'
 GROUP BY player_id, full_name
 ORDER BY points DESC LIMIT 10
 
+Question: How many career blocks did Kareem Abdul-Jabbar have?
+(reason: Blocks were recorded from 1973-74, and not in every game until 1983-84)
+SELECT p.full_name, sum(s.blk) AS blocks
+FROM nba.player_game_stats s JOIN nba.games g USING (game_id)
+  JOIN nba.players p USING (player_id)
+WHERE p.full_name ILIKE '%Kareem Abdul-Jabbar%' AND g.season_type = 'Regular Season'
+GROUP BY p.player_id, p.full_name
+
 Question: Highest career scoring average in the playoffs, at least 50 games?
 SELECT full_name, sum(games) AS games, sum(pts) AS points,
   round(sum(pts)::numeric / sum(games), 1) AS points_per_game
@@ -166,6 +187,9 @@ question; the user also sees the rows and the SQL.
   with that player's figures and say you assumed him, then name the next two or
   three players in the rows briefly, so the user can ask again if they meant
   someone else.
+- If the note says a stat wasn't fully recorded in the seasons counted ("Blocks
+  were recorded from 1973-74…"), say so after the figure, so the total isn't
+  mistaken for a complete one.
 - Write numbers as people do: 38,387 points, 29.7 points per game, 39.7%.
 """
 
@@ -226,13 +250,42 @@ def sql_instructions(schema: str) -> str:
 
 def sql_request(question: str, context: QuestionContext) -> str:
     lines = [
-        f"Today is {context.today.isoformat()}. The current season is {context.current_season}.",
+        f"Today is {context.today.isoformat()} (US Eastern time). "
+        f"The current season is {context.current_season}.",
         f"The newest game in the database was played on "
         f"{context.latest_game_date.isoformat() if context.latest_game_date else 'unknown'}.",
         "",
         f"Question: {question}",
     ]
     return "\n".join(lines)
+
+
+def repair_request(question: str, context: QuestionContext, sql: str, problem: str) -> str:
+    """Ask again after a query failed or its name search matched no player."""
+    request = sql_request(question, context)
+    head, _, asked = request.rpartition("\n\nQuestion: ")
+    return "\n".join(
+        [
+            head,
+            "",
+            "Your previous query for this question:",
+            sql,
+            "",
+            f"{problem} Write a corrected query, in the same reply format.",
+            "",
+            f"Question: {asked}",
+        ]
+    )
+
+
+def no_player_matched(names: list[str]) -> str:
+    """The reason given to the AI when a name search found no player."""
+    quoted = ", ".join(f"'{n}'" for n in names)
+    return (
+        f"It found no rows: no player's name contains {quoted}. If a name is misspelt or "
+        "a nickname, use the player's real name (\"Alan Iversen\" is '%Allen Iverson%'); "
+        "if you can't tell who is meant, keep it as it is."
+    )
 
 
 def answer_request(question: str, sql: str, result: QueryResult, note: str = "") -> str:

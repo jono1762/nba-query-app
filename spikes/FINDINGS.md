@@ -568,3 +568,59 @@ were rerun; one never got a reply. Results: `spikes/output/gemini_names_20261124
   parse it. The instructions now say to double an apostrophe ('O''Neal').
   A quirk to watch: the `reason` sometimes names a guessed first name ("Assuming
   Walter Stirtz") while the rows show the real player; the answer corrected it.
+
+## Retries, repairs and checks through the real app (2026-11-28)
+
+Script: `spikes/output/step13_check.py` (not committed; results in
+`spikes/output/step13_check_20261128.json`). The 42 name questions, 4 early-stat
+questions and the 14 hard questions, once each, through the app with the step 13
+changes: retries and the backup model, query repair, the answer check.
+
+- **Every question got an answer.** 9 of 60 needed a second try, and the backup
+  model (`gemini-3.5-flash-lite`) answered each of those. Median 6 s, slowest
+  14.6 s. About 6,000 input tokens and $0.002 a question at paid rates ($0.12 for
+  the 60).
+- **Names: 39 of 41 right.** "Alan Iversen" was fixed by the no-player-matched
+  repair (3 calls). Misses: the backup model refused "Wagler" from memory ("no
+  player named Wagler"), now ruled out in the instructions; the misspelt unknown
+  "Dybanza" was refused after the repair, which is a fair answer.
+- **Hard questions: 13 of 14** (Fisher vs Duncan playoff wins was wrong logic, a
+  multi-step question for the accuracy test).
+- **Early stats.** Totalling partly recorded stats from the game rows fixed Kareem's
+  career blocks (3,037, not the season view's 1,027), but at first the AI left out
+  the regular-season filter on that table (3,481, playoffs included), and in one
+  answer wrote Magic Johnson's official career steals, 1,724, when the rows said
+  1,945. A worked example with the filter, and a code check of the answer's figures,
+  fixed both: rechecked, Magic 1,597 and Kareem 3,037, each with the caveat (why
+  Magic's is short of 1,724: see below). The
+  caveat still appears for players whose seasons all come after full recording
+  (Aday Mara, Nikola Jokic), despite a rule against it.
+- The answer check flagged none of the 57 real answers wrongly once the first call's
+  note (the caveat's years) is included, as it is in the app.
+
+
+### Why Magic Johnson's steals are 1,597, not the official 1,724 (2026-12-05)
+His regular-season steals per season from the game rows, against the official
+season totals (Basketball-Reference):
+
+| Season | Games | With steals recorded | Ours | Official | Gap |
+|---|---|---|---|---|---|
+| 1979-80 | 77 | 77 | 189 | 187 | +2 |
+| 1980-81 | 37 | 36 | 124 | 127 | −3 |
+| 1981-82 | 78 | 41 | 110 | 208 | −98 |
+| 1982-83 | 79 | 65 | 146 | 176 | −30 |
+| 1983-84 | 67 | 67 | 150 | 150 | 0 |
+| 1984-85 | 77 | 77 | 115 | 113 | +2 |
+| 1985-86 to 1995-96 | 491 | 491 | 763 | 763 | 0 |
+| Career | 906 | 854 | 1,597 | 1,724 | −127 |
+
+- **The gap is steals the source never recorded, not a bug.** 52 of his games
+  before 1983-84 have no steals (stored as "not recorded", never 0), which accounts
+  for the shortfall. It's league-wide: regular-season games with at least one player
+  missing steals were 340 of 902 in 1979-80, 350 of 943 in 1980-81, 485 in 1981-82,
+  255 in 1982-83 and 11 in 1983-84. That's why `nba.stat_tracked_since` has steals
+  fully recorded only from 1983-84, and why the answer adds the caveat.
+- **A few steals differ slightly** (+2 in 1979-80 and 1984-85): NBA.com's game logs
+  don't always add up to the official season totals in old data, like Wilt's and
+  Hakeem's spot-check totals above.
+- The playoffs are the same: 12 of his 16 playoff games in 1979-80 have steals.

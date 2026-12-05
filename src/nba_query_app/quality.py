@@ -20,7 +20,6 @@ import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
 
 import psycopg
 
@@ -29,7 +28,7 @@ from nba_query_app.ingest.normalize import (
     REGULATION_TEAM_MINUTES,
     TEAM_MINUTES_SHORTFALL,
 )
-from nba_query_app.seasons import season_for_date, season_start_year
+from nba_query_app.seasons import nba_today, season_for_date, season_start_year
 
 # Below this share of player rows, a stat counts as not fully recorded that season.
 # Must match the threshold in the nba.stat_tracked_since view (migration 010).
@@ -672,7 +671,7 @@ def report(results: list[CheckResult], log: Callable[[str], None] = print, limit
 
 def main() -> None:
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        found = report(run_checks(conn, season_for_date(date.today())))
+        found = report(run_checks(conn, season_for_date(nba_today())))
     sys.exit(1 if found else 0)
 
 

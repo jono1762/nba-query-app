@@ -18,8 +18,9 @@ Built so far:
 - SQL safety checker, and a runner that runs checked SQL as the read-only user
 - Gemini client, AI instructions, and the two-call flow that answers a question, with a command-line version
 
+- retries and a backup model, repairing failed queries and name searches that match nobody, checking the answer's figures, and a usage log
+
 Not built yet:
-- retries, refusals and cost logging (step 13)
 - accuracy eval
 - API and frontend
 - AWS deploy
@@ -96,7 +97,7 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 
 **Team box scores** (`nba.team_game_stats`, one row per team per game) come straight from the team-level log, not from adding up player rows, so scores and team totals stay right in games where the source lost a player. A CHECK enforces `won = (pts > opponent_pts)`.
 
-**Season totals** are the view `nba.player_season_stats` (one row per player, season and season type, all teams combined), calculated from the game rows so the two always agree. A total is NULL unless the stat was recorded in every one of the player's games that season, so partial coverage never undercounts. It's a plain view, not a stored copy: a full-history scan takes about 0.5 s locally.
+**Season totals** are the view `nba.player_season_stats` (one row per player, season and season type, all teams combined), calculated from the game rows so the two always agree. A total is NULL unless the stat was recorded in every one of the player's games that season, so partial coverage never undercounts. It's a plain view, not a stored copy: a full-history scan takes about 0.5 s locally. The flip side: a career sum over the view drops the seasons left NULL, so for a stat only partly recorded then (e.g. Kareem's blocks: 1,027 from the view, 3,037 from the game rows) the AI is told to total `player_game_stats` instead and say what was counted.
 
 **Stat coverage.** `nba.stat_coverage` (share of player rows with each stat, per season) and `nba.stat_tracked_since` (per stat: first season with any value, and the first season from which every season is at least 98% recorded) are computed from the data, never typed in. They drive the refuse-or-caveat rules for early seasons. The threshold is 98%, not 99%, because 1984-85 sits at about 98.5% for most stats (a few players have partial box scores all season).
 
@@ -116,17 +117,19 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 - A timeout raises `QueryTimeoutError`; other database errors (e.g. a misspelt column) come through as psycopg errors.
 
 **Answering a question** (`query/ask.py`). `Answerer.ask(question) -> Answer` is the interface the rest of the app uses; `Answer` holds the status (`answered`, `refused` or `failed`), the text (the answer, the refusal reason, or what went wrong), the SQL, columns, rows, `truncated`, the model, the number of AI calls, summed `Usage` and seconds. `TwoStepAnswerer(llm, conn)` is the base strategy:
-1. build the instructions (`prompt.py`) with today's date, the season and the newest game;
+1. build the instructions (`prompt.py`) with today's date (US Eastern), the season and the newest game;
 2. AI call 1 returns `{answerable, reason, sql}`; not answerable means status `refused`;
-3. `run_query` safety-checks and runs the SQL read-only;
+3. `run_query` safety-checks and runs the SQL read-only. If it fails (refused, a database error, a timeout), or a name it searched for (`full_name ILIKE '%…%'`, found with `NAME_SEARCH`) matches no player at all, the SQL and the reason go back to the AI once (`repair_request`; `MAX_REPAIRS`, only with `MIN_REPAIR_SECONDS` left) and the corrected query runs instead. That's how misspellings ("Alan Iversen") get fixed: only after the name as typed has been shown to match nobody. A name that exists but found no rows (a retired player "this season") isn't repaired; that empty answer is right;
 4. AI call 2 phrases the answer from the rows only (plus call 1's note, e.g. which player it assumed).
-- Failures (AI unreachable, a reply in the wrong shape, unsafe SQL, a database error or timeout) come back as status `failed`, not exceptions, so the calls and tokens used are still known. The rows are kept if only the second call failed. Retries are step 13.
+- Failures (AI unreachable, a reply in the wrong shape, unsafe SQL, a database error or timeout) come back as status `failed`, not exceptions, so the calls and tokens used are still known. The rows are kept if only the second call failed. All of a question's AI calls share `QUESTION_SECONDS` (25 s), passed to each call as its `timeout`; `Answer.llm_attempts` counts tries, `llm_calls` replies.
+- The answer's figures are checked in code (`query/grounding.py`, `unsupported_figures`): every number must match one in what the answer step was shown (question, SQL, note, rows), allowing for rounding and fractions written as percentages; whole numbers up to 10 always pass. If one doesn't, the answer step gets one retry naming the figures, then the text becomes `UNGROUNDED_ANSWER` with the rows. The model had written Magic Johnson's official career steals (1,724) when the rows said 1,945.
+- Every question logs one JSON line on the `nba_query_app.usage` logger (`log_usage`): question (first 200 characters), status, models, calls, tries, tokens, `cost_usd` and seconds, so usage can be totalled per day (on AWS it lands in CloudWatch, Amazon's log store). `cost_usd` is what it would cost with billing on (`llm/prices.py`: US dollars per million tokens per model, thinking billed as output; an unlisted model gives `None` rather than a wrong figure). On the free tier the real cost is $0.
 - `conn` must be a read-only user's connection with no open transaction; the CLI connects with autocommit. The instructions are read from the database once per `TwoStepAnswerer`.
-- Questions are whitespace-collapsed; empty ones or ones over 500 characters fail without an AI call.
+- Questions are whitespace-collapsed and stripped of accents ("Dončić" becomes "Doncic", matching the stored names); empty ones or ones over 500 characters fail without an AI call.
 - `nba_query_app/ask.py` is the command-line version (`format_answer` prints the result).
 
 **The AI's instructions** (`query/prompt.py`).
-- Writing SQL: `sql_instructions(describe_schema(conn))` is the system prompt: rules, basketball definitions and four worked examples (written in `prompt.py`), then every `ALLOWED_TABLES` table and column with its COMMENT, read from the database, then `nba.stat_tracked_since` (when each stat was recorded, so early-season questions are refused without a query). `sql_request(question, QuestionContext)` adds today's date, the current season and `meta.latest_game_date`. The reply follows `SQL_REPLY_SCHEMA`: `{answerable, reason, sql}`.
+- Writing SQL: `sql_instructions(describe_schema(conn))` is the system prompt: rules, basketball definitions and five worked examples (written in `prompt.py`), then every `ALLOWED_TABLES` table and column with its COMMENT, read from the database, then `nba.stat_tracked_since` (when each stat was recorded, so early-season questions are refused without a query). `sql_request(question, QuestionContext)` adds today's date, the current season and `meta.latest_game_date`. The reply follows `SQL_REPLY_SCHEMA`: `{answerable, reason, sql}`.
 - Phrasing the answer: `ANSWER_INSTRUCTIONS` plus `answer_request(question, sql, result, note)`, which gives the model the rows (at most `ANSWER_MAX_ROWS`), the first call's `reason` as a note (so "Assuming LeBron James" reaches the answer) and nothing else, and tells it to use only the rows.
 - Player names: the AI matches them itself with "contains" (`full_name ILIKE '%Stirtz%'`), using the words the question gives, even if they look misspelt, and rewriting them only for a well-known nickname ("the Joker"), never adding a first name it isn't sure of. It writes the query before seeing any data, so misspellings are left to a retry after a search finds nothing (step 13). Names are stored without accents. The SQL returns every matching player, one row each (`GROUP BY player_id`), ordered by the figure asked for, at most 10, never `LIMIT 1`, so namesakes are never added together and the database decides who exists. For part of a name ("James") the `reason` says "Assuming <name>" (active in the season asked about, else best known) and the answer leads with him and names the next few; never refused as ambiguous, since each question is one request. Never a `player_id` number, so it can't invent one. One worked example shows this. In testing this did as well as looking names up in our code first (`spikes/FINDINGS.md`).
 - `describe_schema` rolls back after reading, so the connection has no open transaction when `run_read_only` needs it.
@@ -134,7 +137,8 @@ Spike scripts declare their own dependencies inline and run in isolation: `uv ru
 **AI model client** (`llm/`). `client.py` defines what callers need from a model: `LlmClient.generate(system=, prompt=, json_schema=)` returns an `LlmReply` (text, model, `Usage` in input/output/thinking tokens, seconds). Callers take an `LlmClient`, so tests pass a fake and never call the real model. `gemini.py` is the Gemini version over the REST API (no SDK, to keep the Lambda package small).
 - The model is a setting: `GEMINI_MODEL`, default `gemini-3.1-flash-lite`, the cheapest model that did the job in testing (see `spikes/FINDINGS.md`). The key comes from `GEMINI_API_KEY`, is sent in a header, never in the URL, and never appears in error messages.
 - With `json_schema`, Gemini's structured output forces the reply into that JSON shape. Temperature is 0.
-- Errors: `LlmQuotaError` (429, free allowance used up), `LlmUnavailableError` (overloaded, timed out or unreachable; worth retrying), otherwise `LlmError` (including a blocked reply or one cut off before `STOP`). The timeout is 20 s, since API Gateway cuts requests off at 29 s.
+- Errors: `LlmQuotaError` (429, free allowance used up), `LlmUnavailableError` (overloaded, timed out or unreachable; worth retrying), otherwise `LlmError` (including a blocked reply or one cut off before `STOP`). A call's `timeout` caps its seconds (the client's own default is 20 s).
+- Retries and a backup model: `resilient.FallbackLlm(clients)` tries each model in turn, twice round with a 1 s pause: on `LlmUnavailableError` the next one, on `LlmQuotaError` that model is skipped from then on (each has its own allowance), anything else is raised. Each try gets at most 8 s, and none starts with under 2 s of the caller's `timeout` left. `gemini.gemini_from_env()` builds it: `GEMINI_MODEL`, then `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`; `none` for no backup). The CLI uses it. Overloads are usually per model, so the backup often replies when the main one doesn't.
 
 **Migrations.** Numbered plain-SQL files in `migrations/`, applied by `db/migrate.py`. Each file runs in its own transaction and is recorded in `public.schema_migrations`. Never edit an applied migration; add a new numbered file. Column `COMMENT`s are deliberate: they're meant to be fed to the LLM as schema documentation, so keep them accurate and plain.
 
@@ -151,14 +155,14 @@ Consequences of this setup:
 - The `test_db_url` and `db` fixtures in `tests/conftest.py` create a fresh, uniquely named database per test and drop it afterwards.
 - `connect_as("nba_reader" | "nba_ingest")` creates a temporary login user in that role, to test real permissions.
 - Normalizer and loader tests use `tests/fixtures/leaguegamelog_2026-27_two_games.json` (two real games).
-- The season date logic is `seasons.season_for_date`. The season flips in October, and July-September counts as the season just ended.
+- The season date logic is `seasons.season_for_date`. The season flips in October, and July-September counts as the season just ended. Dates follow the NBA's calendar, US Eastern time: game dates are as NBA.com lists them (the day played in the US), and `seasons.nba_today()` is today in New York whatever the machine's clock says (Perth at home, UTC on AWS). Use it, not `date.today()`. The `tzdata` package supplies the time-zone data, since AWS may not have it.
 
 ## Constraints to keep in mind
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
 - **Data goes into the local Docker database for now.** Neon is set up and loaded in step 17 of `docs/PLAN.md`.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy eval runs only when triggered by hand.
-- **The LLM doesn't know today's date.** Always pass the current date, the current season and `nba.meta.latest_game_date` into the prompt.
+- **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`). CI runs only on pushes to `main` and on pull requests.
 
 ## Working agreement with the user
