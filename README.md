@@ -4,6 +4,9 @@ Ask questions about NBA player stats in plain English. An LLM turns the question
 into SQL, the SQL is safety-checked and run against a Postgres database of real
 NBA data, and the answer comes from the query results.
 
+**Try it: https://d26a3381d7eiyo.cloudfront.net** (each visitor can ask 10 questions
+an hour).
+
 Status: works end to end on your own machine, in the browser or from the command
 line, and on AWS (steps 1-17 of `docs/PLAN.md`). Automatic deploys and the daily
 data update are next.
