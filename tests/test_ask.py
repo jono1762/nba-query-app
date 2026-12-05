@@ -1,6 +1,7 @@
 """Answering a question end to end, with a fake AI and a real read-only connection."""
 
 import json
+import time
 from collections.abc import Callable
 from datetime import date
 
@@ -248,6 +249,16 @@ def test_calls_share_the_question_time_budget(reader: psycopg.Connection) -> Non
 
     first, second = (call["timeout"] for call in llm.calls)
     assert QUESTION_SECONDS >= first >= second > 0
+
+
+def test_the_budget_can_start_before_the_call(reader: psycopg.Connection) -> None:
+    # The web API counts from when the request arrived, so work before (connecting,
+    # the limits) comes out of the same budget.
+    llm = FakeLlm(sql_reply(TOP_SCORER), "answer")
+
+    answerer(llm, reader).ask("Who scored the most?", budget_from=time.perf_counter() - 10)
+
+    assert llm.calls[0]["timeout"] <= QUESTION_SECONDS - 10
 
 
 def test_a_failed_query_goes_back_to_the_ai_once(reader: psycopg.Connection) -> None:

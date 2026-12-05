@@ -273,7 +273,7 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
                         ),
                     )
 
-                answer = state.answerer().ask(body.question)
+                answer = state.answerer().ask(body.question, budget_from=started)
                 response = answer_response(answer)
                 if answer.status != "failed" and answer.text != UNGROUNDED_ANSWER:
                     save_response(api, key, version, today, response)

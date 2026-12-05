@@ -30,7 +30,7 @@ Resources:
       Runtime: python3.12
       Architectures: [arm64] # Graviton: cheaper than x86 beyond the free allowance
       MemorySize: 1024 # more memory also means more CPU, so faster cold starts
-      # CloudFront waits up to 30 s for the API; a question's AI calls get 25 s.
+      # CloudFront waits up to 30 s for the API; a question gets 25 s from when it arrives.
       Timeout: 30
       Environment:
         Variables:

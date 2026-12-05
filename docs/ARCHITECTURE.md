@@ -81,7 +81,8 @@ as a role that can only update this app (`deploy/github-deploy-roles.yaml`).
 
 So a new question takes two AI calls (three if the query is repaired, one more if
 the answer is retried), and a repeated one takes none. All of a question's AI
-calls share a 25-second budget, under the 30 seconds CloudFront waits for the API.
+calls share a 25-second budget, counted from when the request arrives, under the
+30 seconds CloudFront waits for the API.
 
 ## Safety: why the AI's SQL can't do harm
 

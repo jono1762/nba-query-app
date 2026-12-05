@@ -66,7 +66,8 @@ from nba_query_app.seasons import nba_today, season_for_date
 MAX_QUESTION_LENGTH = 500
 usage_log = logging.getLogger("nba_query_app.usage")
 # Seconds all of a question's AI calls may take together (with retries), so the
-# web version answers before CloudFront stops waiting for it at 30 s.
+# web version answers before CloudFront stops waiting for it at 30 s. The web API
+# counts them from when the request arrived (`budget_from`).
 QUESTION_SECONDS = 25.0
 # A query that fails, or whose name search matches no player, goes back to the AI
 # with the reason this many times, if at least MIN_REPAIR_SECONDS are left.
@@ -108,7 +109,7 @@ class Answer:
 
 
 class Answerer(Protocol):
-    def ask(self, question: str) -> Answer: ...
+    def ask(self, question: str, *, budget_from: float | None = None) -> Answer: ...
 
 
 class TwoStepAnswerer:
@@ -126,8 +127,13 @@ class TwoStepAnswerer:
         self._instructions: str | None = None  # read from the database on first use
         self._partly: PartlyRecorded | None = None  # likewise
 
-    def ask(self, question: str) -> Answer:
+    def ask(self, question: str, *, budget_from: float | None = None) -> Answer:
+        """`budget_from` is when QUESTION_SECONDS starts counting (a time.perf_counter()
+        value): the web API passes when the request arrived, so the work before this
+        call (on a new Lambda instance, reading the settings and connecting to Neon)
+        counts too. Default: now."""
         started = time.perf_counter()
+        budget_start = started if budget_from is None else min(budget_from, started)
         # Stored names have no accents (names.py), so neither does the question the
         # AI sees: "Dončić" arrives as "Doncic".
         question = strip_accents(" ".join(question.split()))
@@ -144,7 +150,7 @@ class TwoStepAnswerer:
         calls: list[LlmReply] = []
 
         def time_left() -> float:
-            return QUESTION_SECONDS - (time.perf_counter() - started)
+            return QUESTION_SECONDS - (time.perf_counter() - budget_start)
 
         def finish(status: Status, text: str, **rest: Any) -> Answer:
             costs = [cost_usd(c.model, c.usage) for c in calls]
