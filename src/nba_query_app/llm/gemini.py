@@ -27,7 +27,7 @@ API = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 # Tried when the main model is overloaded; a separate free allowance.
 DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
-# API Gateway cuts a request off at 29 s and a question takes two calls; the Lite
+# CloudFront stops waiting for the API at 30 s and a question takes two calls; the Lite
 # model usually replies in 2-8 s.
 DEFAULT_TIMEOUT_SECONDS = 20.0
 

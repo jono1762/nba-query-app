@@ -74,7 +74,7 @@ for Postgres (PLAN step 17).
 
 So a new question takes two AI calls (three if the query is repaired, one more if
 the answer is retried), and a repeated one takes none. All of a question's AI
-calls share a 25-second budget, under API Gateway's 29-second cutoff.
+calls share a 25-second budget, under the 30 seconds CloudFront waits for the API.
 
 ## Safety: why the AI's SQL can't do harm
 

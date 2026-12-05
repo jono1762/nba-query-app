@@ -380,7 +380,7 @@ Script: `spikes/gemini_free_tier.py` (`probe`, then `format basic|hard <model> .
   - "2026 NBA Cup final": both returned no rows; it's played in December.
 - **Speed.** Lite models don't "think" by default: about 2-8 s for 3.1-lite, 4-14 s
   for 3.5-lite. The full Flash models think first (150-6,800 thinking tokens) and
-  took 9-43 s, past API Gateway's 29-second cutoff in the worst case. About 4,350
+  took 9-43 s, past the 30 seconds CloudFront waits for the API in the worst case. About 4,350
   input tokens per question with `docs/SCHEMA.md` as the table description.
 - **Overload errors (503) and timeouts happen** on every model at times, so a
   retry, and falling back to a second model, is needed (step 13).
