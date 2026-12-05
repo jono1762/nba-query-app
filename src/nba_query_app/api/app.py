@@ -250,8 +250,7 @@ def create_app(config: Callable[[], ApiConfig] = ApiConfig.from_env) -> FastAPI:
                         503,
                         _limited(
                             "The site has answered as many new questions today as its free AI "
-                            "allowance allows. Please try again tomorrow, or ask a question "
-                            "someone has already asked.",
+                            "allowance allows. Please try again tomorrow.",
                             daily.retry_after,
                         ),
                     )
