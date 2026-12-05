@@ -215,7 +215,7 @@ Consequences of this setup:
 ## Constraints to keep in mind
 
 - **stats.nba.com blocks cloud IPs**, so ingestion runs from a home machine. cdn.nba.com returned 403 even from home and was dropped. The daily update will be a local scheduled job that re-fetches the current season (two requests: player and team logs), relying on idempotent upserts.
-- **Two databases with the same data:** the local Docker one (`DATABASE_URL`) and Neon in Sydney (`NEON_DATABASE_URL`, `--neon`), which the live site will use. Neon was set up from the snapshot on 2026-12-05 (Postgres 18; about 333 MB of the free plan's storage). Its compute sleeps after 5 minutes idle.
+- **Two databases with the same data:** the local Docker one (`DATABASE_URL`) and Neon in Sydney (`NEON_DATABASE_URL`, `--neon`), which the live site uses. Neon was set up from the snapshot on 2026-12-05 (Postgres 18; about 333 MB of the free plan's storage). Its compute sleeps after 5 minutes idle.
 - **The Gemini free tier has tight per-minute and daily limits.** Tests must never call the real LLM, so use stubs. The accuracy test runs only when triggered by hand.
 - **The LLM doesn't know today's date.** Always pass the current date (US Eastern, `nba_today()`), the current season and `nba.meta.latest_game_date` into the prompt.
 - **GitHub Actions:** `astral-sh/setup-uv` no longer publishes moving major tags, so pin an exact version (e.g. `@v10.3.3`); the other actions are pinned exactly too. CI runs only on pushes to `main` and on pull requests; its `deploy` job runs only on pushes to `main`, after `checks`. So merging is deploying: on "merge", also confirm the deploy job passes (it ends by calling the live `/api/info`).

@@ -34,14 +34,16 @@ AWS, all in Sydney (`template.yaml`): CloudFront serves the webpage from a priva
 S3 bucket and sends `/api/...` to AWS Lambda (`api/lambda_handler.py`) at the
 function's own web address (its function URL), signing each request so that AWS
 refuses anyone else; the data is on Neon. The Lambda reads its secrets from SSM
-Parameter Store and logs to CloudWatch.
+Parameter Store and logs to CloudWatch. Every merge to `main` is tested and then
+deployed by GitHub Actions, which signs in to AWS with a short-lived token (OIDC)
+as a role that can only update this app (`deploy/github-deploy-roles.yaml`).
 
 ## A question, start to finish
 
 1. **Limits** (`api/limits.py`). Each visitor (their IP address, or its /64 block for
    IPv6, stored only as a keyed hash; on AWS, the address CloudFront reports, since
-   every request arrives from CloudFront) gets 10 questions an hour, saved answers included. Over that: HTTP 429 and how
-   many seconds to wait.
+   every request arrives from CloudFront) gets 10 questions an hour, saved answers
+   included. Over that: HTTP 429 and how many seconds to wait.
 2. **Saved answer** (`api/cache.py`). The same question, ignoring case, accents and
    end punctuation, asked earlier the same day with the same data, is answered from
    the saved copy at once, with no AI calls. "The same data" means the same
@@ -147,3 +149,6 @@ code's, not the AI's.
 | Accuracy tested on the live data against hand-checked SQL | Answers never go stale, and "this season" questions work. |
 | Gemini free tier, `gemini-3.1-flash-lite` with a backup model | The cheapest model that did the job in testing; overloads are usually per model. |
 | Dates on the NBA's calendar (US Eastern) | Game dates are as NBA.com lists them, whatever the server's time zone. |
+| Lambda behind CloudFront through its function URL, not API Gateway | Free for good (API Gateway's allowance ends after 12 months), and AWS refuses any request CloudFront didn't sign. |
+| Everything in Sydney: AWS and Neon | Visitors are mostly in Australia, and a question makes several database round trips, so the API sits next to the data. |
+| Secrets in SSM Parameter Store, deploys signed in with OIDC | No password or key in the code, the template or GitHub. |
